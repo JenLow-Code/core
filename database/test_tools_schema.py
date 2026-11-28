@@ -8,6 +8,21 @@ db.execute("PRAGMA foreign_keys=ON")
 
 for path in sorted((root / "migrations").glob("*.sql")):
     db.executescript(path.read_text(encoding="utf8"))
+# product_profiles is the shared Core profile contract already present in production.
+# It is introduced by the separate Phase C1 profile-schema change, so keep this
+# Tools migration test independently runnable while that PR is still pending.
+db.executescript("""
+CREATE TABLE IF NOT EXISTS product_profiles (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ product TEXT NOT NULL CHECK(product IN ('network','tools','production','live')),
+ status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended','disabled')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(user_id,product),
+ UNIQUE(id,user_id,product)
+);
+""")
+
 for path in sorted((root / "tools").glob("*.sql")):
     db.executescript(path.read_text(encoding="utf8"))
     assert db.execute("PRAGMA foreign_key_check").fetchall() == [], path.name
