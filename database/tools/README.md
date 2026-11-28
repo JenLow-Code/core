@@ -10,3 +10,8 @@ Source: [Tools commit 2cebabe](https://github.com/JenLow-Code/Tools/commit/2ceba
 - Pre-migration Core time-travel bookmark: `0000000c-00000000-00005131-9787fcb867d7a84b6058eb2eafd0b9e1`. Restore is a disaster-recovery option only; it would revert all later shared database changes and must never be executed blindly.
 - Gateway deployment: `9986a764-979e-415f-941b-6528a8037462`, version `df0975db-8b54-4fe4-8bcb-72c1314d8767`. Binding `CORE_DB` points to canonical Core; existing Security service preserved. Bundle SHA-256 `f0c3ab3404ac45dee9dd7e23436036bcc629a150e3fd4f0f3f134d07d8faf9b0`.
 - Authenticated live two-account acceptance still requires user sessions. No Agenda or Music Engine changes.
+
+
+## Mon Studio v2
+
+`0002_mon_studio_scene_v2.sql` is prepared as an additive migration for the existing Core D1. It is **not yet recorded as applied in production**. It adds the physical room geometry, five scene styles, scene catalog, decor, zones, asset dimensions/acquisition fields, movement history and Tools-profile ownership. The production database was checked read-only before preparation: `tool_studio_workspaces` contains zero rows, and the required `product_profiles` table exists. The isolated Core+Tools schema test is run by `d1-schema.yml`; the Tools repository also runs its SQLite gateway fixture. Do not apply this migration until both CI checks pass and the rollout is explicitly scheduled. No separate Tools database is created.
