@@ -66,7 +66,7 @@ movement = db.execute("SELECT movement_type,owner_profile_id,to_status FROM tool
 assert movement == ('created', 'p-tools-u1', 'Available'), movement
 
 db.execute("UPDATE tool_studio_items SET asset_status='Lent out',location='Prêté' WHERE owner_user_id='u1' AND id='item-1'")
-assert db.execute("SELECT movement_type FROM tool_studio_item_movements WHERE item_id='item-1' ORDER BY occurred_at DESC LIMIT 1").fetchone()[0] == 'status_and_location_changed'
+assert db.execute("SELECT COUNT(*) FROM tool_studio_item_movements WHERE item_id='item-1' AND movement_type='status_and_location_changed'").fetchone()[0] == 1
 
 try:
     db.execute("INSERT INTO tool_studio_workspaces(owner_user_id,owner_profile_id) VALUES('u1','p-tools-u2')")
