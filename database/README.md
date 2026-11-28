@@ -7,3 +7,7 @@ Convention approuvée : core_, net_, tool_, prod_, live_. Noms, relations et mig
 ## Production cutover — 2026-11-28
 
 `core` (EU, `849e6b04-0672-4240-8eeb-35ad3acb8dcf`) is the authoritative live security database. The legacy `network` database retains all operational records and historical identity/security copies for recovery only; do not write those copies or use them as a second identity authority. `jenlow-staging` remains isolated, pending naming reconciliation. No operational migration has been applied. Do not replay historical migrations into `core`; the 14 copied security/identity/privacy tables preserve current physical names until the schema review. See `docs/core-d1-cutover-2026-11-28.md`.
+
+## Tools operational migration — 2026-11-28
+
+Mon Studio additive migrations have been applied to canonical Core; see [Tools migration registry](tools/README.md). Historical Network migrations remain excluded from automatic replay.
