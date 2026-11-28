@@ -18,3 +18,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python database/test_schema.py
+      - run: python database/test_tools_schema.py
