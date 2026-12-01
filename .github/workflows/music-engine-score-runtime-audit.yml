@@ -28,7 +28,7 @@ jobs:
           echo 'f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3  /tmp/audiveris.deb' | sha256sum -c -
           dpkg-deb -x /tmp/audiveris.deb /tmp/audiveris
           test -x /tmp/audiveris/opt/audiveris/bin/Audiveris
-          python -m pip install -r services/music-engine/omr-service/requirements.txt
+          python -m pip install -r services/music-engine/omr-service/requirements.txt defusedxml==0.7.1
       - name: Actual Audiveris recognition, no fixture substitution
         env:
           AUDIVERIS_BIN: /tmp/audiveris/opt/audiveris/bin/Audiveris
@@ -46,7 +46,10 @@ jobs:
           import io, json, os, time
           from pathlib import Path
           from PIL import Image, ImageOps, ImageEnhance, ImageFilter
-          from app import analyze_score
+          from app import preprocess, _run_audiveris
+          from musicxml import parse_score
+          from defusedxml import ElementTree as safe_xml
+          from xml.etree import ElementTree as ET
           data=Path("/tmp/score-image").read_bytes()
           name=os.environ["SAMPLE"]
           if name=="degraded":
@@ -55,9 +58,19 @@ jobs:
               b=io.BytesIO();im.save(b,format="JPEG",quality=65);data=b.getvalue()
           start=time.monotonic()
           try:
-              r=analyze_score(data)
+              raw=_run_audiveris(preprocess(data))
+              print("OMR_RAW_DIAGNOSTIC",json.dumps({"sample":name,"bytes":len(raw),"has_doctype":b"<!DOCTYPE" in raw.upper(),"has_entity":b"<!ENTITY" in raw.upper(),"prefix":raw[:450].decode("utf-8",errors="replace")}),flush=True)
+              r=parse_score(raw)
               print("DIRECT_OMR_AUDIT",json.dumps({"sample":name,"status":"executed","notes":len(r["notes"]),"measures":r["measureCount"],"parts":r["parts"],"first_notes":r["notes"][:8],"warnings":r["warnings"],"seconds":round(time.monotonic()-start,2)}))
           except Exception as e:
               print("DIRECT_OMR_AUDIT",json.dumps({"sample":name,"status":"failed","error":str(getattr(e,"detail",repr(e))),"seconds":round(time.monotonic()-start,2)}))
+              if "raw" in locals():
+                  try:
+                      clean=safe_xml.fromstring(raw,forbid_dtd=False,forbid_entities=True,forbid_external=True)
+                      normalized=ET.tostring(clean,encoding="utf-8",xml_declaration=True)
+                      r=parse_score(normalized)
+                      print("OMR_SAFE_NORMALIZATION_DIAGNOSTIC",json.dumps({"sample":name,"notes":len(r["notes"]),"measures":r["measureCount"],"parts":r["parts"],"warnings":r["warnings"],"not_a_production_fix":True}),flush=True)
+                  except Exception as diagnostic:
+                      print("OMR_SAFE_NORMALIZATION_DIAGNOSTIC",repr(diagnostic),flush=True)
               raise
           PY
