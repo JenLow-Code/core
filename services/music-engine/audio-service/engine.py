@@ -21,7 +21,10 @@ HASHES = {
 }
 STEMS = {"violin": ("violin",), "piano": ("piano",), "voice": ("vocal", "vocals")}
 ALL_STEMS = {**STEMS, "bass": ("bass",), "saxophone": ("saxophone",), "drums": ("drums",),
-             "keys": ("keys",), "percussion": ("percussion",), "digital-piano": ("digital-piano",), "trumpet": ("trumpet",)}
+             "keys": ("keys",), "percussion": ("percussion",), "digital-piano": ("digital-piano",), "trumpet": ("trumpet",),
+             "clarinet": ("clarinet",), "bassoon": ("bassoon",), "brass": ("brass",),
+             "bowed_strings": ("bowed_strings",), "kick": ("kick",), "snare": ("snare",),
+             "hh": ("hh",), "toms": ("toms",)}
 
 
 class EngineError(RuntimeError):
@@ -182,7 +185,7 @@ def transcribe(path, out, notation=False, reference=None, instrument=None, metho
     from notation import clock, retime_midi, write_score
     reference = reference or clock()
     name = instrument or path.stem
-    if name in ("drums", "percussion"):
+    if name in ("drums", "percussion", "kick", "snare", "hh", "toms"):
         events = percussion_events(path)
         notes_path = out / (name + ".onsets.json")
         notes_path.write_text(json.dumps(events, indent=2), encoding="utf-8")

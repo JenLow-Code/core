@@ -8,6 +8,11 @@ QUALITIES = {
     "maj7": (0, 4, 7, 11), "m7": (0, 3, 7, 10),
     "m7b5": (0, 3, 6, 10), "dim7": (0, 3, 6, 9),
     "6": (0, 4, 7, 9), "m6": (0, 3, 7, 9),
+    "add9": (0, 2, 4, 7), "madd9": (0, 2, 3, 7),
+    "maj9": (0, 2, 4, 7, 11), "m9": (0, 2, 3, 7, 10),
+    "9": (0, 2, 4, 7, 10), "7b9": (0, 1, 4, 7, 10),
+    "7#9": (0, 3, 4, 7, 10), "7#11": (0, 4, 6, 7, 10),
+    "13": (0, 2, 4, 7, 9, 10),
 }
 # Inversions and enharmonic alternatives can be indistinguishable from chroma.
 # Prefer simpler chords unless the extra pitch class is clearly supported.

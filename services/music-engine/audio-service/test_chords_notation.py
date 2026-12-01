@@ -93,3 +93,11 @@ class ChordReviewTests(unittest.TestCase):
             self.assertIn(other,[c["display_label"] for c in result["candidates"]])
     def test_silence_has_no_candidates(self):
         self.assertEqual(classify(np.zeros(12),0)["candidates"],[])
+
+
+class ExtendedChordTests(unittest.TestCase):
+    def test_jazz_ninth_available(self):
+        x=np.zeros(12);x[[0,2,4,7,11]]=1
+        result=classify(x,.1,np.eye(12)[0])
+        self.assertEqual(result["label"],"Cmaj9")
+        self.assertIn("Cmaj9",[c["label"] for c in result["candidates"]])

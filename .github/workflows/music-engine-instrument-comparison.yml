@@ -1,0 +1,58 @@
+name: Music Engine chord review and instrument comparison
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['services/music-engine/audit/instrument_comparison.py', '.github/workflows/music-engine-instrument-comparison.yml']
+  workflow_dispatch:
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [bach, jazz]
+    defaults:
+      run:
+        working-directory: services/music-engine/audio-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install -r requirements-transcription.txt
+      - name: Install inference dependencies
+        run: |
+          python -m pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install tqdm ml_collections loralib wandb omegaconf==2.2.3 matplotlib beartype==0.14.1 rotary_embedding_torch==0.3.5 einops==0.8.1 hyper_connections==0.1.11
+      - name: Optional research-only drum comparator
+        if: matrix.mode == 'jazz'
+        continue-on-error: true
+        run: python -m pip install demucs==4.0.1
+      - name: Provision exact Mega53 model and public research references
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          git clone --depth 1 --branch v1.0.21 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/MSST
+          mkdir -p /tmp/mega-models /tmp/jenlow-samples
+          for file in mvsep_mega_model_bs_roformer_53_stems.yaml mvsep_mega_model_bs_roformer_53_stems_v1.ckpt; do
+            curl -fsSL --retry 2 -o "/tmp/mega-models/$file" "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/$file"
+          done
+          if [ "$MODE" = bach ]; then
+            b=https://raw.githubusercontent.com/flippy-fyp/Bach10_v1.1/2a53cdc6495bb82f03f943b77ca3b11ddf7f5a31/01-AchGottundHerr/01-AchGottundHerr
+            curl -fsSL --retry 2 -o /tmp/jenlow-samples/mixture.wav "$b.wav"
+            for name in violin clarinet bassoon; do curl -fsSL --retry 2 -o "/tmp/jenlow-samples/$name.wav" "$b-$name.wav"; done
+            curl -fsSL --retry 2 -o /tmp/jenlow-samples/saxophone.wav "$b-saxphone.wav"
+          else
+            b=https://raw.githubusercontent.com/pnlong/jazzsamba-demo/62d2bab9c6bc66fd413e693cb986d87ee9ee455c/audio/async/07-blue_bossa/better/preview
+            curl -fsSL --retry 2 -o /tmp/jenlow-samples/mixture.mp3 "$b/mixture.mp3"
+            for name in bass piano drums trumpet; do curl -fsSL --retry 2 -o "/tmp/jenlow-samples/$name.mp3" "$b/stems/$name.mp3"; done
+            curl -fsSL --retry 2 -o /tmp/jenlow-samples/saxophone.mp3 "$b/stems/saxophone_alto.mp3"
+          fi
+      - name: Real separation and model comparisons
+        env:
+          MODE: ${{ matrix.mode }}
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+        run: PYTHONPATH=. python -u ../audit/instrument_comparison.py "$MODE"
