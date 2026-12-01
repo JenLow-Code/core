@@ -9,6 +9,7 @@ import base64
 import binascii
 import hmac
 import io
+import logging
 import os
 import pathlib
 import subprocess
@@ -126,6 +127,9 @@ def _run_audiveris(input_bytes: bytes) -> bytes:
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(504, "Reconnaissance musicale trop longue.") from exc
         if run.returncode != 0:
+            # Diagnostic output is enabled only on trusted audit runners.
+            if os.environ.get("OMR_DEBUG_LOGS") == "1":
+                logging.getLogger(__name__).error("Audiveris exit %s: %s", run.returncode, run.stdout[-12000:].decode("utf-8", errors="replace"))
             # Do not expose internal paths or application logs to users.
             raise HTTPException(422, "Audiveris n'a pas pu transcrire cette partition.")
         exported = list(dest.rglob("*.mxl")) + list(dest.rglob("*.musicxml"))
