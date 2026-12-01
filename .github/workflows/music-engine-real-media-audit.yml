@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 jobs:
   audio:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[separation-only]')
     runs-on: ubuntu-latest
     timeout-minutes: 12
     defaults:
@@ -22,7 +23,7 @@ jobs:
       - run: curl -fsSL --retry 2 -o /tmp/violin_a4.wav "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Violin/Arco%20Vib/LLVln_ArcoVib_A4_p.wav"
       - run: PYTHONPATH=. python -u ../audit/audio_audit.py
   omr:
-    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[audio-only]')
+    if: github.event_name != 'push' || (!contains(github.event.head_commit.message, '[audio-only]') && !contains(github.event.head_commit.message, '[separation-only]'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -62,5 +63,6 @@ jobs:
             curl -fsSL --retry 2 -o "/tmp/mega-models/$file" "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/$file"
           done
           curl -fsSL -o /tmp/vocadito_10.wav https://raw.githubusercontent.com/spotify/basic-pitch/fa5997af0a8210982619003269994a1be25eddf3/tests/resources/vocadito_10.wav
+          curl -fsSL -o /tmp/violin_a4.wav "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Violin/Arco%20Vib/LLVln_ArcoVib_A4_p.wav"
       - name: Real separation inference on CPU
         run: OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONPATH=. python -u ../audit/separation_audit.py

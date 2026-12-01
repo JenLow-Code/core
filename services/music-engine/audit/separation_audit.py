@@ -8,15 +8,12 @@ import librosa
 
 root=Path("/tmp/jenlow-separation")
 root.mkdir(exist_ok=True)
-# Real, independently available voice + piano audio and a known synthetic
-# bowed-string-like signal. This is a stress fixture, not real violin ground truth.
+# Independently available human recordings, mixed at known gain.
 voice,_=librosa.load("/tmp/vocadito_10.wav",sr=RATE,mono=True,duration=4)
-piano,_=librosa.load(librosa.example("brahms"),sr=RATE,mono=True,duration=4)
-n=min(len(voice),len(piano),4*RATE)
-t=np.arange(n)/RATE
-phase=2*np.pi*440*t+.3*np.sin(2*np.pi*5*t)
-violin=sum(np.sin(k*phase)/k for k in range(1,8))
-refs={"voice":voice[:n],"piano":piano[:n],"violin":violin}
+piano,_=librosa.load(librosa.example("pistachio"),sr=RATE,mono=True,duration=4)
+violin,_=librosa.load("/tmp/violin_a4.wav",sr=RATE,mono=True,duration=4)
+n=min(len(voice),len(piano),len(violin),4*RATE)
+refs={"voice":voice[:n],"piano":piano[:n],"violin":violin[:n]}
 for k,v in refs.items(): refs[k]=.22*v/max(np.max(np.abs(v)),1e-8)
 mix=sum(refs.values())
 sf.write(root/"mix.wav",np.column_stack([mix,mix]),RATE,subtype="FLOAT")
@@ -32,4 +29,4 @@ for name,ref in refs.items():
         target=a*ref
         return float(10*np.log10((np.dot(target,target)+1e-12)/(np.dot(estimate-target,estimate-target)+1e-12)))
     metrics[name]={"si_sdr_db":sisdr(pred),"mixture_si_sdr_db":sisdr(mix),"rms":r["stems"][name]["rms"]}
-print("SEPARATION_AUDIT",json.dumps({"elapsed":time.monotonic()-start,"metrics":metrics,"device":"CPU","fixture":"real vocal, piano and synthesized bowed-string-like signal"}),flush=True)
+print("SEPARATION_AUDIT",json.dumps({"elapsed":time.monotonic()-start,"metrics":metrics,"device":"CPU","fixture":"Vocadito 10 voice; Lena Orsa piano; Lily Lyons VSCO2 CE A4 real violin"}),flush=True)
