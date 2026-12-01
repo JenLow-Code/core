@@ -221,11 +221,13 @@ def transcribe(path, out, notation=False, reference=None, instrument=None, metho
     return result
 
 
-def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto", source_reference=None):
+def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto", source_reference=None, trio_residual=False):
     """Atomic job directory; incomplete jobs are not exposed as successful results."""
     requested = tuple(requested or STEMS)
     if len(set(requested)) != len(requested) or any(s not in ALL_STEMS for s in requested):
         raise EngineError("Unknown or duplicate stem")
+    if trio_residual and (operation not in ("separate", "all") or set(requested)!={"voice","piano","violin"}):
+        raise EngineError("Trio residual requires an explicitly exclusive voice/piano/violin ensemble")
     source = require_file(source)
     output = Path(output).expanduser().absolute()
     if output.exists() or output.is_symlink():
@@ -253,6 +255,11 @@ def process(source, output, operation, backend=None, notation=False, requested=N
             report["stems"] = export_stems(backend.separate(mix, raw), publish, mixture, requested)
             report["model"] = backend.name
             report["model_release"] = MODEL_VERSION
+            if trio_residual:
+                from residual import candidate
+                alternative=publish/"violin.residual.wav"
+                report["alternative_stems"] = {"violin_residual": {**candidate(mix,[publish/"voice.wav",publish/"piano.wav"],alternative),
+                    **inspect_wav(alternative,mixture["frames"]), "sha256":sha256(alternative), "start_sample":0}}
         if operation in ("normalize", "all"):
             shutil.copyfile(mix, publish / "mix.wav")
             report["normalized_audio"] = "mix.wav"
@@ -293,6 +300,7 @@ def main():
     parser.add_argument("--allow-media-host", action="append", default=[])
     parser.add_argument("--authorized-media", action="store_true", help="Confirm rights and provider permission for remote media")
     parser.add_argument("--stems", nargs="+", choices=list(ALL_STEMS))
+    parser.add_argument("--trio-residual", action="store_true", help="Assert only voice/piano/violin are present; export a residual alternative without replacing the model stem")
     parser.add_argument("--instrument", choices=list(ALL_STEMS)+["mix"])
     parser.add_argument("--method", choices=["auto","mono","poly"], default="auto")
     parser.add_argument("--musicxml", action="store_true", help="Export provisional notation from MIDI")
@@ -320,13 +328,13 @@ def main():
                     if media is None:
                         raise EngineError(json.dumps(ref) + ": provide an authorized source file or direct media URL; protected streams are not extracted")
                     source = download(media, Path(tmp)/"media", args.allow_media_host)
-                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, ref)
+                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, ref, args.trio_residual)
                 # Reference is not proof of recording identity; user supplies corresponding audio.
                 print(json.dumps(report, indent=2, allow_nan=False))
         else:
             if args.source_file or args.media_url:
                 raise EngineError("Reference source options require a URL")
-            print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method), indent=2, allow_nan=False))
+            print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, trio_residual=args.trio_residual), indent=2, allow_nan=False))
         return 0
     except Exception as exc:
         print(json.dumps({"status": "failed", "error": str(exc)}), file=sys.stderr)

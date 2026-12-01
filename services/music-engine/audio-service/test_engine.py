@@ -81,3 +81,20 @@ class EngineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResidualTests(unittest.TestCase):
+    def test_exact_additive_fixture_and_timeline(self):
+        from residual import candidate
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            t=np.arange(4410)/RATE
+            a=np.column_stack([.2*np.sin(t*440*2*np.pi)]*2)
+            b=np.column_stack([.2*np.sin(t*330*2*np.pi)]*2)
+            c=np.column_stack([.2*np.sin(t*550*2*np.pi)]*2)
+            for name,data in (("mix",a+b+c),("a",a),("b",b)):
+                sf.write(root/(name+".wav"),data,RATE,subtype="FLOAT")
+            candidate(root/"mix.wav",[root/"a.wav",root/"b.wav"],root/"res.wav")
+            recovered,sr=sf.read(root/"res.wav")
+            self.assertEqual(sr,RATE)
+            self.assertTrue(np.allclose(recovered,c,atol=1e-6))
