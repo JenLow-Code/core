@@ -98,3 +98,26 @@ class ResidualTests(unittest.TestCase):
             recovered,sr=sf.read(root/"res.wav")
             self.assertEqual(sr,RATE)
             self.assertTrue(np.allclose(recovered,c,atol=1e-6))
+
+
+class DrumCandidateTests(unittest.TestCase):
+    def test_components_sum_without_independent_normalization(self):
+        from residual import drum_component_candidate
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            parts=[]
+            for i,name in enumerate(("kick","snare","hh","toms")):
+                data=np.full((100,2),.02*(i+1),dtype=np.float32)
+                parts.append(data)
+                sf.write(root/(name+".wav"),data,RATE,subtype="FLOAT")
+            metadata=drum_component_candidate(root,root/"combined.wav")
+            data,sr=sf.read(root/"combined.wav")
+            self.assertTrue(np.allclose(data,sum(parts),atol=1e-6))
+            self.assertEqual(metadata["method"],"partial_kit_component_sum")
+    def test_component_timeline_mismatch_rejected(self):
+        from residual import drum_component_candidate
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for i,name in enumerate(("kick","snare","hh","toms")):
+                sf.write(root/(name+".wav"),np.zeros((100+i,2)),RATE,subtype="FLOAT")
+            with self.assertRaises(ValueError):drum_component_candidate(root,root/"combined.wav")

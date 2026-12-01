@@ -226,13 +226,22 @@ def transcribe(path, out, notation=False, reference=None, instrument=None, metho
     return result
 
 
-def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto", source_reference=None, trio_residual=False):
+def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto", source_reference=None, trio_residual=False, drum_components=False, exclusive_residual=None):
     """Atomic job directory; incomplete jobs are not exposed as successful results."""
     requested = tuple(requested or STEMS)
     if len(set(requested)) != len(requested) or any(s not in ALL_STEMS for s in requested):
         raise EngineError("Unknown or duplicate stem")
-    if trio_residual and (operation not in ("separate", "all") or set(requested)!={"voice","piano","violin"}):
-        raise EngineError("Trio residual requires an explicitly exclusive voice/piano/violin ensemble")
+    if trio_residual:
+        if exclusive_residual or set(requested)!={"voice","piano","violin"}:
+            raise EngineError("Trio residual requires an explicitly exclusive voice/piano/violin ensemble")
+        exclusive_residual="violin"
+    if (drum_components or exclusive_residual) and operation not in ("separate","all"):
+        raise EngineError("Alternative stems require separation")
+    exclusive_names={"voice","piano","violin","bass","saxophone","drums","trumpet","clarinet","bassoon"}
+    if exclusive_residual and (exclusive_residual not in requested or len(requested)<2 or not set(requested)<=exclusive_names):
+        raise EngineError("Residual requires the target and a declared complete, nonoverlapping instrument list")
+    if drum_components and "drums" not in requested:
+        raise EngineError("Drum alternatives require the drums stem")
     source = require_file(source)
     output = Path(output).expanduser().absolute()
     if output.exists() or output.is_symlink():
@@ -257,14 +266,22 @@ def process(source, output, operation, backend=None, notation=False, requested=N
                 raise EngineError("Insufficient temporary disk space for 53-stem inference")
             raw = work / "raw"
             raw.mkdir()
-            report["stems"] = export_stems(backend.separate(mix, raw), publish, mixture, requested)
+            raw_dir = backend.separate(mix, raw)
+            report["stems"] = export_stems(raw_dir, publish, mixture, requested)
             report["model"] = backend.name
             report["model_release"] = MODEL_VERSION
-            if trio_residual:
+            if exclusive_residual:
                 from residual import candidate
-                alternative=publish/"violin.residual.wav"
-                report["alternative_stems"] = {"violin_residual": {**candidate(mix,[publish/"voice.wav",publish/"piano.wav"],alternative),
-                    **inspect_wav(alternative,mixture["frames"]), "sha256":sha256(alternative), "start_sample":0}}
+                alternative=publish/(exclusive_residual+".residual.wav")
+                metadata=candidate(mix,[publish/(s+".wav") for s in requested if s!=exclusive_residual],alternative)
+                report.setdefault("alternative_stems",{})[exclusive_residual+"_residual"]={**metadata,
+                    **inspect_wav(alternative,mixture["frames"]),"sha256":sha256(alternative),"start_sample":0}
+            if drum_components:
+                from residual import drum_component_candidate
+                alternative=publish/"drums.components.wav"
+                metadata=drum_component_candidate(raw_dir,alternative)
+                report.setdefault("alternative_stems",{})["drums_components"]={**metadata,
+                    **inspect_wav(alternative,mixture["frames"]),"sha256":sha256(alternative),"start_sample":0}
         if operation in ("normalize", "all"):
             shutil.copyfile(mix, publish / "mix.wav")
             report["normalized_audio"] = "mix.wav"
@@ -327,6 +344,8 @@ def main():
     parser.add_argument("--allow-media-host", action="append", default=[])
     parser.add_argument("--authorized-media", action="store_true", help="Confirm rights and provider permission for remote media")
     parser.add_argument("--stems", nargs="+", choices=list(ALL_STEMS))
+    parser.add_argument("--drum-components",action="store_true",help="Export partial kit sum as separate alternative")
+    parser.add_argument("--exclusive-residual",choices=list(ALL_STEMS),help="Assert requested stems exhaust the arrangement; export residual for chosen target")
     parser.add_argument("--trio-residual", action="store_true", help="Assert only voice/piano/violin are present; export a residual alternative without replacing the model stem")
     parser.add_argument("--instrument", choices=list(ALL_STEMS)+["mix"])
     parser.add_argument("--method", choices=["auto","mono","poly"], default="auto")
@@ -355,13 +374,13 @@ def main():
                     if media is None:
                         raise EngineError(json.dumps(ref) + ": provide an authorized source file or direct media URL; protected streams are not extracted")
                     source = download(media, Path(tmp)/"media", args.allow_media_host)
-                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, ref, args.trio_residual)
+                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, ref, args.trio_residual, args.drum_components, args.exclusive_residual)
                 # Reference is not proof of recording identity; user supplies corresponding audio.
                 print(json.dumps(report, indent=2, allow_nan=False))
         else:
             if args.source_file or args.media_url:
                 raise EngineError("Reference source options require a URL")
-            print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, trio_residual=args.trio_residual), indent=2, allow_nan=False))
+            print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, trio_residual=args.trio_residual, drum_components=args.drum_components, exclusive_residual=args.exclusive_residual), indent=2, allow_nan=False))
         return 0
     except Exception as exc:
         print(json.dumps({"status": "failed", "error": str(exc)}), file=sys.stderr)
