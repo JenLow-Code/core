@@ -280,12 +280,16 @@ def process(source, output, operation, backend=None, notation=False, requested=N
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["normalize", "separate", "analyze", "chords", "transcribe", "all"])
-    parser.add_argument("source", type=Path)
+    parser.add_argument("source")
     parser.add_argument("output", type=Path)
     parser.add_argument("--runtime", type=Path, default=os.getenv("JENLOW_MSST_RUNTIME"))
     parser.add_argument("--models", type=Path, default=os.getenv("JENLOW_MSST_MODELS"))
     parser.add_argument("--model-python", default=os.getenv("JENLOW_MSST_PYTHON", sys.executable))
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--source-file", type=Path, help="Independently authorized local copy of referenced track")
+    parser.add_argument("--media-url", help="Independently authorized direct media URL for reference track")
+    parser.add_argument("--allow-media-host", action="append", default=[])
+    parser.add_argument("--authorized-media", action="store_true", help="Confirm rights and provider permission for remote media")
     parser.add_argument("--stems", nargs="+", choices=list(ALL_STEMS))
     parser.add_argument("--instrument", choices=list(ALL_STEMS)+["mix"])
     parser.add_argument("--method", choices=["auto","mono","poly"], default="auto")
@@ -299,8 +303,28 @@ def main():
             backend = Mega53(args.runtime, args.models, args.model_python, args.device)
         if args.musicxml and args.operation not in ("all", "transcribe"):
             raise EngineError("--musicxml requires transcribe or all")
-        print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method),
-                         indent=2, allow_nan=False))
+        from links import reference, download
+        if args.source.startswith(("https://", "http://")):
+            ref = reference(args.source)
+            if args.source_file and args.media_url:
+                raise EngineError("Choose one independent source")
+            if not args.authorized_media:
+                raise EngineError("Remote/reference ingestion requires explicit rights and provider permission")
+            with tempfile.TemporaryDirectory(prefix="jenlow-ingest-") as tmp:
+                if args.source_file:
+                    source = args.source_file
+                else:
+                    media = args.media_url or (args.source if ref["service"] == "direct" else None)
+                    if media is None:
+                        raise EngineError(json.dumps(ref) + ": provide an authorized source file or direct media URL; protected streams are not extracted")
+                    source = download(media, Path(tmp)/"media", args.allow_media_host)
+                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method)
+                # Reference is not proof of recording identity; user supplies corresponding audio.
+                print(json.dumps({**report, "source_reference": ref}, indent=2, allow_nan=False))
+        else:
+            if args.source_file or args.media_url:
+                raise EngineError("Reference source options require a URL")
+            print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method), indent=2, allow_nan=False))
         return 0
     except Exception as exc:
         print(json.dumps({"status": "failed", "error": str(exc)}), file=sys.stderr)

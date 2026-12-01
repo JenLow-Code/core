@@ -2,7 +2,7 @@ name: Music Engine direct score recognition audit
 on:
   push:
     branches: ['feature/standalone-audio-engine']
-    paths: ['.github/workflows/music-engine-score-runtime-audit.yml']
+    paths: ['.github/workflows/music-engine-score-runtime-audit.yml', 'services/music-engine/omr-service/**']
   workflow_dispatch:
 jobs:
   scan:
@@ -46,7 +46,7 @@ jobs:
           import io, json, os, time
           from pathlib import Path
           from PIL import Image, ImageOps, ImageEnhance, ImageFilter
-          from app import preprocess, _run_audiveris
+          from app import preprocess, _run_audiveris, analyze_score
           from musicxml import parse_score
           from defusedxml import ElementTree as safe_xml
           from xml.etree import ElementTree as ET
