@@ -20,3 +20,4 @@ jobs:
       - run: python database/test_schema.py
       - run: python database/test_tools_schema.py
       - run: python database/test_network_talents_schema.py
+      - run: python database/test_network_communication_schema.py
