@@ -322,7 +322,7 @@ def main():
                     source = download(media, Path(tmp)/"media", args.allow_media_host)
                 report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, ref)
                 # Reference is not proof of recording identity; user supplies corresponding audio.
-                print(json.dumps({**report, "source_reference": ref}, indent=2, allow_nan=False))
+                print(json.dumps(report, indent=2, allow_nan=False))
         else:
             if args.source_file or args.media_url:
                 raise EngineError("Reference source options require a URL")

@@ -167,3 +167,16 @@ def test_violin_and_transposing_saxophone():
     data = parse_score(sax)
     assert {n["instrument"] for n in data["notes"]} == {"saxophone"}
     assert all(n["writtenMidi"] - n["midi"] == 9 for n in data["notes"])
+
+
+def test_recognized_score_playback_preserves_note_count_and_timing(tmp_path):
+    import mido
+    from score_playback import write_midi
+    path=tmp_path/"score.mid"
+    data=parse_score(XML)
+    result=write_midi(data,path)
+    assert result["note_count"]==14 and result["tempo_assumed"]
+    midi=mido.MidiFile(path)
+    assert len(midi.tracks)==3
+    assert sum(m.type=="note_on" and m.velocity>0 for t in midi.tracks for m in t)==14
+    assert all(t[1].type=="program_change" for t in midi.tracks[1:])

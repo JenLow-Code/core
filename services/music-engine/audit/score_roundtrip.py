@@ -6,6 +6,8 @@ from PIL import Image,ImageOps,ImageFilter,ImageEnhance
 import verovio,cairosvg
 from app import analyze_score
 from musicxml import parse_score
+from score_playback import write_midi
+import mido, subprocess, wave, os
 # Original calibration exercise, no copyrighted song.
 # Four bars, quarter notes, explicit absolute pitches in a G-major key.
 notes=[("G",0,4),("A",0,4),("B",0,4),("C",0,5),
@@ -40,6 +42,9 @@ if not tk.loadData(xml): raise RuntimeError("Verovio did not render source Music
 svg=tk.renderToSVG(1)
 png=cairosvg.svg2png(bytestring=svg.encode(),output_width=2400,background_color="white")
 image=Image.open(io.BytesIO(png)).convert("RGB")
+artifacts=Path("/tmp/jenlow-roundtrip");artifacts.mkdir(exist_ok=True)
+(artifacts/"reference.musicxml").write_text(xml)
+image.save(artifacts/"reference.png")
 print("GROUND_TRUTH",json.dumps({"reference_notes":len(expected["notes"]),"image_size":image.size,"measure_count":4}),flush=True)
 for variant in ["clean","rotated_blurred"]:
     buf=io.BytesIO()
@@ -50,5 +55,16 @@ for variant in ["clean","rotated_blurred"]:
         # Use the actual image entrypoint, no bypass and no mocked recognition.
         found=analyze_score(buf.getvalue())
         actual=event_keys(found);match=sum((wanted&actual).values())
+        if variant=="clean":
+            (artifacts/"recognized.musicxml").write_text(found["musicXml"])
+            (artifacts/"recognized.notes.json").write_text(json.dumps(found["notes"],indent=2))
+            mid=artifacts/"recognized.mid"; info=write_midi(found,mid)
+            count=sum(m.type=="note_on" and m.velocity>0 for track in mido.MidiFile(mid).tracks for m in track)
+            print("SCORE_PLAYBACK_MIDI",json.dumps({**info,"midi_note_ons":count}),flush=True)
+            sf=Path("/usr/share/sounds/sf2/FluidR3_GM.sf2")
+            if sf.is_file():
+                wav=artifacts/"recognized.wav"
+                subprocess.run(["fluidsynth","-ni",str(sf),str(mid),"-F",str(wav),"-r","44100"],check=True,timeout=60)
+                with wave.open(str(wav)) as f: print("SCORE_PLAYBACK_WAV",json.dumps({"frames":f.getnframes(),"sample_rate":f.getframerate(),"seconds":f.getnframes()/f.getframerate()}),flush=True)
         print("OMR_ROUNDTRIP",json.dumps({"variant":variant,"expected":20,"predicted":sum(actual.values()),"exact_pitch_start_duration_staff":match,"precision":match/max(sum(actual.values()),1),"recall":match/20,"missing":[list(k) for k in (wanted-actual).elements()],"extra":[list(k) for k in (actual-wanted).elements()],"measures":found["measureCount"],"seconds":time.monotonic()-t}),flush=True)
     except Exception as e: print("OMR_ROUNDTRIP",json.dumps({"variant":variant,"error":str(getattr(e,"detail",repr(e)))}),flush=True)
