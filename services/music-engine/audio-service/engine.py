@@ -185,13 +185,15 @@ def transcribe(path, out, notation=False, reference=None, instrument=None, metho
     from notation import clock, retime_midi, write_score
     reference = reference or clock()
     name = instrument or path.stem
+    if name in ("brass", "bowed_strings"):
+        return {"needs_review": True, "warning": "Instrument-family stem: select a specific instrument before transcribing"}
     if name in ("drums", "percussion", "kick", "snare", "hh", "toms"):
         events = percussion_events(path)
         notes_path = out / (name + ".onsets.json")
         notes_path.write_text(json.dumps(events, indent=2), encoding="utf-8")
         return {"onsets": notes_path.name, "onset_count": len(events), "needs_review": True,
                 "warning": "Unclassified percussive onsets only; no fabricated pitched notes or drum notation"}
-    if method == "mono" or (method == "auto" and name in ("violin", "bass", "saxophone", "trumpet")):
+    if method == "mono" or (method == "auto" and name in ("violin", "bass", "saxophone", "trumpet", "clarinet", "bassoon")):
         notes = mono_notes(path, name)
         midi = pretty_midi.PrettyMIDI()
         part = pretty_midi.Instrument(0)

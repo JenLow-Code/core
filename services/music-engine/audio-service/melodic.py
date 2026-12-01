@@ -1,6 +1,6 @@
 """Instrument-aware monophonic transcription. Not a polyphonic or exact-score model."""
 import numpy as np
-RANGES = {"violin": (55, 100), "bass": (24, 67), "saxophone": (43, 91), "voice": (36, 88), "trumpet": (48, 91)}
+RANGES = {"violin": (55, 100), "bass": (24, 67), "saxophone": (43, 91), "voice": (36, 88), "trumpet": (48, 91), "clarinet": (50, 96), "bassoon": (34, 79)}
 
 def mono_notes(path, instrument):
     import librosa

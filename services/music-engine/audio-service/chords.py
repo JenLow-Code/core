@@ -31,7 +31,7 @@ def classify(chroma, rms, bass_chroma=None):
     """Return an estimated label plus similarity/margin, not calibrated confidence."""
     c = np.maximum(np.asarray(chroma, dtype=float), 0)
     if c.shape != (12,) or not np.isfinite(c).all() or rms < 1e-4 or c.max() < 1e-8:
-        return {"label": "N", "similarity": 0.0, "margin": 0.0, "ambiguous": True, "selected_label": None, "candidates": [], "alternatives": [], "bass_note": None}
+        return {"label": "N", "similarity": 0.0, "margin": 0.0, "ambiguous": True, "selected_label": None, "review_required": True, "candidates": [], "alternatives": [], "bass_note": None}
     c /= c.max()
     if np.count_nonzero(c >= 0.30) < 3:
         return {"label": "N", "similarity": 0.0, "margin": 0.0, "ambiguous": True}
