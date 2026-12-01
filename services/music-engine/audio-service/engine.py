@@ -294,7 +294,9 @@ def process(source, output, operation, backend=None, notation=False, requested=N
                 chart["input_sha256"]=report["input"]["sha256"]
                 chart["harmonic_source"]="separated_keyboard_and_bass"
             (publish / "chords.json").write_text(json.dumps(chart, indent=2, allow_nan=False), encoding="utf-8")
-            report["chords"] = {"file": "chords.json", "segments": len(chart["segments"]), "needs_review": True}
+            report["chords"] = {"file": "chords.json", "segments": len(chart["segments"]), "harmonic_source":chart["harmonic_source"], "needs_review": True}
+            if (publish/"chords.mix.json").is_file():
+                report["chords"]["mix_file"] = "chords.mix.json"
         if operation in ("transcribe", "all"):
             paths = [publish / (stem + ".wav") for stem in requested] if operation == "all" else [mix]
             from notation import clock, combine
