@@ -80,11 +80,18 @@ with tempfile.TemporaryDirectory() as d:
                 "first_notes":ev[:5], "accuracy":"not scored against human annotation"}
     test("real_voice_transcription",voice)
     def piano():
-        p=get_real("brahms");out=root/"piano-out";out.mkdir()
-        r=transcribe(p,out,True,clock(100));ev=json.loads((out/r["notes"]).read_text())
-        return {"source":"librosa Brahms (first 20 s)", "note_count":len(ev),"musicxml":r.get("musicxml"),
+        p=get_real("pistachio"); target=root/"piano-real.wav"; p.rename(target); p=target; out=root/"piano-out";out.mkdir()
+        p2=root/"piano.wav"; p.rename(p2); r=transcribe(p2,out,True,clock(100));ev=json.loads((out/r["notes"]).read_text())
+        return {"source":"Lena Orsa, Pistachio Ice Cream Ragtime / librosa (first 20 s)", "note_count":len(ev),"musicxml":r.get("musicxml"),
                 "first_notes":ev[:5], "accuracy":"not scored against human annotation"}
     test("real_piano_transcription",piano)
+    def violin():
+        target=root/"violin.wav"; normalize(Path("/tmp/violin_a4.wav"),target)
+        out=root/"violin-out";out.mkdir()
+        r=transcribe(target,out,True,clock(100)); ev=json.loads((out/r["notes"]).read_text())
+        pitches=[e["midi_pitch"] for e in ev]
+        return {"source":"VSCO 2 CE Lily Lyons solo violin A4 vibrato, CC0", "expected_pitch":69,"pitches":pitches,"matched_a4":69 in pitches,"musicxml":r.get("musicxml")}
+    test("real_violin_transcription",violin)
     def exact_notes():
         # Known synthetic pitch sequence, actual Basic Pitch inference.
         sr=RATE; y=np.zeros(sr*6)
@@ -104,7 +111,7 @@ with tempfile.TemporaryDirectory() as d:
         # Real transcription results when available; no fabricated notes.
         out=root/"combined";out.mkdir()
         entries={}
-        for name,src in (("voice",root/"voice-out"),("piano",root/"piano-out")):
+        for name,src in (("voice",root/"voice-out"),("piano",root/"piano-out"),("violin",root/"violin-out")):
             if not (src/(name+".notes.json")).is_file() and name=="piano":
                 src=root/"piano-out";stem="brahms"
             else: stem=name
@@ -113,10 +120,10 @@ with tempfile.TemporaryDirectory() as d:
             for ext in (".mid",".notes.json"):
                 shutil.copyfile(src/(stem+ext),out/(name+ext))
             entries[name]={"notes":name+".notes.json","midi":name+".mid"}
-        if len(entries)<2: raise RuntimeError("Two real transcription outputs required")
+        if len(entries)<3: raise RuntimeError("Three real transcription outputs required")
         result=combine(out,entries,clock(100),True)
         midi=pretty_midi.PrettyMIDI(str(out/result["midi"]))
-        return {"parts":[{"name":i.name,"program":i.program,"notes":len(i.notes)} for i in midi.instruments],
-                "score":result.get("musicxml"),"warning":"two independent recordings; not a synchronized separated song"}
+        return {"parts":[{"name":i.name,"program":int(i.program),"notes":len(i.notes)} for i in midi.instruments],
+                "score":result.get("musicxml"),"warning":"three independent recordings; not a synchronized separated song"}
     test("combined_real_transcriptions",arrangement)
 print("AUDIO_AUDIT_RESULT",json.dumps(results,allow_nan=False),flush=True)

@@ -19,8 +19,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m pip install -r requirements-transcription.txt
       - run: curl -fsSL --retry 2 -o /tmp/vocadito_10.wav https://raw.githubusercontent.com/spotify/basic-pitch/fa5997af0a8210982619003269994a1be25eddf3/tests/resources/vocadito_10.wav
+      - run: curl -fsSL --retry 2 -o /tmp/violin_a4.wav "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Violin/Arco%20Vib/LLVln_ArcoVib_A4_p.wav"
       - run: PYTHONPATH=. python -u ../audit/audio_audit.py
   omr:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[audio-only]')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,6 +37,7 @@ jobs:
       - name: Run genuine score recognition
         run: docker run --rm -e OMR_TIMEOUT_SECONDS=150 -v /tmp/scores:/samples:ro -v "$PWD/services/music-engine/audit/omr_audit.py:/service/omr_audit.py:ro" jenlow-omr-audit python -u /service/omr_audit.py
   separation:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[audio-only]')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
