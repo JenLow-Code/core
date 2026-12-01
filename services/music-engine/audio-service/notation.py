@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-PROGRAMS = {"piano": 0, "violin": 40, "voice": 53, "mix": 0}
+PROGRAMS = {"piano": 0, "violin": 40, "voice": 53, "mix": 0, "bass": 33, "saxophone": 65, "keys": 4, "digital-piano": 0}
 
 
 def clock(tempo=None, meter="4/4"):

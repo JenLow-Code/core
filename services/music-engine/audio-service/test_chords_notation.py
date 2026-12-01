@@ -73,3 +73,10 @@ class NotationTests(unittest.TestCase):
         self.assertTrue(clock()["tempo_assumed"])
         self.assertTrue(clock(100)["meter_assumed"])
         self.assertEqual(clock(100)["bpm"], 100)
+
+
+class BassContextTests(unittest.TestCase):
+    def test_identical_chroma_different_bass(self):
+        x=np.zeros(12);x[[0,4,7,9]]=1
+        self.assertEqual(classify(x,.1,np.eye(12)[0])["label"],"C6")
+        self.assertEqual(classify(x,.1,np.eye(12)[9])["label"],"Am7")

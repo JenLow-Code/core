@@ -20,6 +20,8 @@ HASHES = {
     WEIGHTS: "c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f",
 }
 STEMS = {"violin": ("violin",), "piano": ("piano",), "voice": ("vocal", "vocals")}
+ALL_STEMS = {**STEMS, "bass": ("bass",), "saxophone": ("saxophone",), "drums": ("drums",),
+             "keys": ("keys",), "percussion": ("percussion",), "digital-piano": ("digital-piano",)}
 
 
 class EngineError(RuntimeError):
@@ -128,9 +130,10 @@ class Mega53:
         return output / mix.stem
 
 
-def export_stems(source_dir, out, mixture):
+def export_stems(source_dir, out, mixture, requested=None):
     results = {}
-    for stem, aliases in STEMS.items():
+    for stem in (requested or STEMS):
+        aliases = ALL_STEMS[stem]
         candidates = [source_dir / (alias + ".wav") for alias in aliases
                       if (source_dir / (alias + ".wav")).is_file()]
         if len(candidates) != 1:
@@ -173,12 +176,30 @@ def analyze(path):
             "beats_seconds": beat_times, "key": key, "needs_review": True}
 
 
-def transcribe(path, out, notation=False, reference=None):
-    from basic_pitch.inference import predict
+def transcribe(path, out, notation=False, reference=None, instrument=None, method="auto"):
+    from melodic import mono_notes, percussion_events
+    import pretty_midi
     from notation import clock, retime_midi, write_score
     reference = reference or clock()
-    _, midi, notes = predict(str(path))
-    name = path.stem
+    name = instrument or path.stem
+    if name in ("drums", "percussion"):
+        events = percussion_events(path)
+        notes_path = out / (name + ".onsets.json")
+        notes_path.write_text(json.dumps(events, indent=2), encoding="utf-8")
+        return {"onsets": notes_path.name, "onset_count": len(events), "needs_review": True,
+                "warning": "Unclassified percussive onsets only; no fabricated pitched notes or drum notation"}
+    if method == "mono" or (method == "auto" and name in ("violin", "bass", "saxophone")):
+        notes = mono_notes(path, name)
+        midi = pretty_midi.PrettyMIDI()
+        part = pretty_midi.Instrument(0)
+        for start, end, pitch, amp in notes:
+            part.notes.append(pretty_midi.Note(max(1, min(127, round(amp*127))), pitch, start, end))
+        midi.instruments.append(part)
+        actual_method = "pyin_monophonic"
+    else:
+        from basic_pitch.inference import predict
+        _, midi, notes = predict(str(path))
+        actual_method = "basic_pitch_polyphonic"
     midi_path = out / (name + ".mid")
     retime_midi(midi, name, reference).write(str(midi_path))
     events = [{"start_seconds": float(n[0]), "end_seconds": float(n[1]),
@@ -186,10 +207,11 @@ def transcribe(path, out, notation=False, reference=None):
                "start_beats": float(n[0]) * reference["bpm"] / 60,
                "length_beats": (float(n[1])-float(n[0])) * reference["bpm"] / 60}
               for n in notes]
+    events.sort(key=lambda e: (e["start_seconds"], e["midi_pitch"], e["end_seconds"]))
     notes_path = out / (name + ".notes.json")
     notes_path.write_text(json.dumps(events, indent=2, allow_nan=False), encoding="utf-8")
     result = {"midi": midi_path.name, "notes": notes_path.name, "note_count": len(events),
-              "clock": reference, "needs_review": True}
+              "clock": reference, "method": actual_method, "needs_review": True}
     if notation and events:
         xml = out / (name + ".musicxml")
         write_score(midi_path, xml, [name])
@@ -199,8 +221,11 @@ def transcribe(path, out, notation=False, reference=None):
     return result
 
 
-def process(source, output, operation, backend=None, notation=False):
+def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto"):
     """Atomic job directory; incomplete jobs are not exposed as successful results."""
+    requested = tuple(requested or STEMS)
+    if len(set(requested)) != len(requested) or any(s not in ALL_STEMS for s in requested):
+        raise EngineError("Unknown or duplicate stem")
     source = require_file(source)
     output = Path(output).expanduser().absolute()
     if output.exists() or output.is_symlink():
@@ -223,7 +248,7 @@ def process(source, output, operation, backend=None, notation=False):
                 raise EngineError("Insufficient temporary disk space for 53-stem inference")
             raw = work / "raw"
             raw.mkdir()
-            report["stems"] = export_stems(backend.separate(mix, raw), publish, mixture)
+            report["stems"] = export_stems(backend.separate(mix, raw), publish, mixture, requested)
             report["model"] = backend.name
             report["model_release"] = MODEL_VERSION
         if operation in ("normalize", "all"):
@@ -237,13 +262,13 @@ def process(source, output, operation, backend=None, notation=False):
             (publish / "chords.json").write_text(json.dumps(chart, indent=2, allow_nan=False), encoding="utf-8")
             report["chords"] = {"file": "chords.json", "segments": len(chart["segments"]), "needs_review": True}
         if operation in ("transcribe", "all"):
-            paths = [publish / (stem + ".wav") for stem in STEMS] if operation == "all" else [mix]
+            paths = [publish / (stem + ".wav") for stem in requested] if operation == "all" else [mix]
             from notation import clock, combine
             bpm = report["analysis"]["tempo_bpm"]
             reference = clock(bpm if bpm is not None and 20 <= bpm <= 300 else None)
-            report["transcriptions"] = {p.stem: transcribe(p, publish, notation, reference) for p in paths}
+            report["transcriptions"] = {p.stem: transcribe(p, publish, notation, reference, instrument if operation == "transcribe" else p.stem, method) for p in paths}
             if operation == "all":
-                report["arrangement"] = combine(publish, report["transcriptions"], reference, notation)
+                report["arrangement"] = combine(publish, {k:v for k,v in report["transcriptions"].items() if "notes" in v}, reference, notation)
         (publish / "manifest.json").write_text(json.dumps(report, indent=2, allow_nan=False),
                                                encoding="utf-8")
         if output.exists() or output.is_symlink():
@@ -261,6 +286,9 @@ def main():
     parser.add_argument("--models", type=Path, default=os.getenv("JENLOW_MSST_MODELS"))
     parser.add_argument("--model-python", default=os.getenv("JENLOW_MSST_PYTHON", sys.executable))
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--stems", nargs="+", choices=list(ALL_STEMS))
+    parser.add_argument("--instrument", choices=list(ALL_STEMS)+["mix"])
+    parser.add_argument("--method", choices=["auto","mono","poly"], default="auto")
     parser.add_argument("--musicxml", action="store_true", help="Export provisional notation from MIDI")
     args = parser.parse_args()
     try:
@@ -271,7 +299,7 @@ def main():
             backend = Mega53(args.runtime, args.models, args.model_python, args.device)
         if args.musicxml and args.operation not in ("all", "transcribe"):
             raise EngineError("--musicxml requires transcribe or all")
-        print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all")),
+        print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method),
                          indent=2, allow_nan=False))
         return 0
     except Exception as exc:

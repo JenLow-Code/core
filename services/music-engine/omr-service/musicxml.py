@@ -9,6 +9,8 @@ import io
 import math
 import zipfile
 import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
 from collections import defaultdict
 from typing import Any
 
@@ -69,18 +71,44 @@ def extract_xml(payload: bytes, filename: str) -> bytes:
         return data
 
 
+
+def instrument_for(label, definition):
+    midi = _child(definition, "midi-instrument")
+    program = _int(midi, "midi-program", 0) - 1
+    # MusicXML uses 1-based GM, JenLow MIDI uses zero-based programs.
+    if 0 <= program <= 127:
+        if program <= 7: return "piano", program
+        if 32 <= program <= 39: return "bass", program
+        if program == 40: return "violin", program
+        if 64 <= program <= 67: return "saxophone", program
+        if 52 <= program <= 54: return "voice", program
+        if 24 <= program <= 31: return "guitar", program
+        if program == 42: return "cello", program
+        return "unknown", program
+    normalized = label.casefold()
+    for words, name, gm in [
+        (("sax",), "saxophone", 65), (("violin", "violon"), "violin", 40),
+        (("cello", "violoncelle"), "cello", 42), (("bass", "basse"), "bass", 33),
+        (("guitar", "guitare"), "guitar", 24), (("piano", "keyboard"), "piano", 0),
+        (("voice", "vocal", "chant", "soprano"), "voice", 53)]:
+        if any(word in normalized for word in words):
+            return name, gm
+    return "unknown", None
+
+
 def parse_score(xml_bytes: bytes) -> dict[str, Any]:
-    if len(xml_bytes) > MAX_XML_BYTES or b"<!DOCTYPE" in xml_bytes.upper() or b"<!ENTITY" in xml_bytes.upper():
+    if len(xml_bytes) > MAX_XML_BYTES:
         raise OMRInvalid("MusicXML externe ou trop volumineux interdit.")
     try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError as exc:
+        root = SafeET.fromstring(xml_bytes, forbid_dtd=False, forbid_entities=True, forbid_external=True)
+    except (ET.ParseError, DefusedXmlException) as exc:
         raise OMRInvalid("MusicXML invalide.") from exc
     if root.tag.rsplit("}", 1)[-1] != "score-partwise":
         raise OMRInvalid("Format MusicXML score-partwise requis.")
     part_list = _child(root, "part-list")
     names = {p.attrib.get("id", ""): _text(p, "part-name", "Instrument")
              for p in _children(part_list, "score-part")} if part_list is not None else {}
+    metadata = {p.attrib.get("id", ""): p for p in _children(part_list, "score-part")} if part_list is not None else {}
     xmlparts = _children(root, "part")
     if not 1 <= len(xmlparts) <= 20:
         raise OMRInvalid("Nombre de parties invalide.")
@@ -97,7 +125,9 @@ def parse_score(xml_bytes: bytes) -> dict[str, Any]:
     for part_idx, xmlpart in enumerate(xmlparts):
         pid = xmlpart.attrib.get("id") or f"P{part_idx+1}"
         label = names.get(pid, f"Partie {part_idx+1}")
+        instrument, midi_program = instrument_for(label, metadata.get(pid))
         divisions = 1
+        transpose = 0
         fifths = 0
         staves: dict[int, str] = {1: "treble"}
         metre = (4, 4)
@@ -119,6 +149,9 @@ def parse_score(xml_bytes: bytes) -> dict[str, Any]:
                     key = _child(item, "key")
                     if key is not None:
                         fifths = max(-7, min(7, _int(key, "fifths", fifths)))
+                    trans = _child(item, "transpose")
+                    if trans is not None:
+                        transpose = _int(trans, "chromatic", 0) + 12 * _int(trans, "octave-change", 0)
                     time = _child(item, "time")
                     if time is not None:
                         n, d = _int(time, "beats", metre[0]), _int(time, "beat-type", metre[1])
@@ -175,14 +208,12 @@ def parse_score(xml_bytes: bytes) -> dict[str, Any]:
                         alteration = round(float(altered))
                     except ValueError:
                         alteration = 0
-                elif fifths > 0 and step in SHARPS[:fifths]:
-                    alteration = 1
-                elif fifths < 0 and step in FLATS[:-fifths]:
-                    alteration = -1
                 else:
+                    # MusicXML pitch/alter is absolute; absent means natural, even in a key signature.
                     alteration = 0
-                midi = 12 * (octave + 1) + STEPS[step] + alteration
-                if not 0 <= midi <= 127:
+                written_midi = 12 * (octave + 1) + STEPS[step] + alteration
+                midi = written_midi + transpose
+                if not (0 <= written_midi <= 127 and 0 <= midi <= 127):
                     continue
                 staff = _int(item, "staff", 1)
                 voice = _text(item, "voice", "1")
@@ -190,13 +221,14 @@ def parse_score(xml_bytes: bytes) -> dict[str, Any]:
                 clef = staves.get(staff, "treble")
                 if track_id not in parts:
                     role = ("Main gauche / basse" if clef == "bass" else
-                            "Voix / main droite" if clef == "treble" else label)
+                            "Voix / main droite" if clef == "treble" else label) if instrument == "piano" else label
                     parts[track_id] = {"id": track_id, "name": role, "originalPart": label,
                                        "staff": staff, "voice": voice, "clef": clef,
-                                       "noteCount": 0}
+                                       "instrument": instrument, "midiProgram": midi_program, "noteCount": 0}
                 tie = {t.attrib.get("type") for t in _children(item, "tie")}
                 ev: dict[str, Any] = {
-                    "id": f"omr-{len(events)}", "instrument": "piano", "midi": midi,
+                    "id": f"omr-{len(events)}", "instrument": instrument, "midi": midi,
+                    "writtenMidi": written_midi, "midiProgram": midi_program,
                     "velocity": 90, "startBeats": round(measure_start+start, 4),
                     "lengthBeats": round(length, 4), "scorePartId": track_id,
                     "scoreStaff": staff, "scoreVoice": voice, "scoreClef": clef,
@@ -233,7 +265,8 @@ def parse_score(xml_bytes: bytes) -> dict[str, Any]:
         warnings.append("Clés de sol et de fa non toutes deux reconnues : vérifie les portées.")
     if bpm is None:
         warnings.append("Le tempo est absent de la partition : lecture provisoire à 100 BPM.")
-    xml_text = xml_bytes.decode("utf-8-sig", errors="replace")
+    # Serialize parsed content only. External DTDs/entities are never delivered or resolved.
+    xml_text = ET.tostring(root, encoding="unicode")
     return {
         "mode": "score", "title": title[:120], "musicXml": xml_text,
         "notes": events, "parts": list(parts.values()),

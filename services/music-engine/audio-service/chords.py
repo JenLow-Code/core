@@ -22,7 +22,7 @@ TEMPLATES = np.asarray(TEMPLATES)
 UNIT = TEMPLATES / np.linalg.norm(TEMPLATES, axis=1, keepdims=True)
 
 
-def classify(chroma, rms):
+def classify(chroma, rms, bass_chroma=None):
     """Return an estimated label plus similarity/margin, not calibrated confidence."""
     c = np.maximum(np.asarray(chroma, dtype=float), 0)
     if c.shape != (12,) or not np.isfinite(c).all() or rms < 1e-4 or c.max() < 1e-8:
@@ -33,6 +33,16 @@ def classify(chroma, rms):
     cosine = UNIT @ (c / np.linalg.norm(c))
     missing = np.sum((c < 0.22) * TEMPLATES, axis=1)
     scores = cosine - 0.12 * missing - 0.018 * (TEMPLATES.sum(axis=1) - 3)
+    # A bass root is evidence, not proof: inversions remain ambiguous.
+    bass = None
+    if bass_chroma is not None:
+        b = np.maximum(np.asarray(bass_chroma, dtype=float), 0)
+        if b.shape == (12,) and np.isfinite(b).all() and b.max() > 0:
+            b = b / b.max()
+            ranked = np.sort(b)
+            if ranked[-1] - ranked[-2] >= 0.30:
+                bass = int(np.argmax(b))
+                scores += np.array([0.06 * b[root] for root, _ in LABELS])
     order = np.argsort(-scores, kind="stable")
     i, j = order[:2]
     root, quality = LABELS[i]
@@ -40,7 +50,9 @@ def classify(chroma, rms):
     sim = float(cosine[i])
     label = ROOTS[root] + quality if sim >= 0.72 and not missing[i] else "N"
     return {"label": label, "similarity": round(sim, 4), "margin": round(margin, 4),
-            "ambiguous": bool(label == "N" or margin < 0.035)}
+            "ambiguous": bool(label == "N" or margin < 0.035),
+            "bass_note": ROOTS[bass] if bass is not None else None,
+            "alternatives": [ROOTS[LABELS[k][0]] + LABELS[k][1] for k in order[1:4] if scores[i]-scores[k] < 0.09]}
 
 
 def boundaries(duration, beats):
@@ -65,7 +77,7 @@ def recognize(path, beats=()):
         raise ValueError("Invalid audio")
     edges, method = boundaries(duration, beats)
     if np.max(np.abs(y)) < 1e-4:
-        return {"method": "chroma_template_v1", "grid": method, "duration_seconds": duration,
+        return {"method": "chroma_bass_v2", "grid": method, "duration_seconds": duration,
                 "segments": [{"start_seconds": 0.0, "end_seconds": duration,
                               **classify(np.zeros(12), 0.0)}], "needs_review": True}
     hop = 512
@@ -73,6 +85,9 @@ def recognize(path, beats=()):
     # frame timestamps map back to the decoded audio rather than a guessed bar.
     harmonic = librosa.effects.harmonic(y)
     chroma = librosa.feature.chroma_cqt(y=harmonic, sr=sr, hop_length=hop)
+    # Octave-aware low-register pitch-class evidence (C1 to B2).
+    bass = np.abs(librosa.cqt(harmonic, sr=sr, hop_length=hop, fmin=librosa.note_to_hz("C1"), n_bins=36, bins_per_octave=12))
+    bass = bass[:24].reshape(2, 12, -1).sum(axis=0)
     times = librosa.frames_to_time(np.arange(chroma.shape[1]), sr=sr, hop_length=hop)
     segments = []
     for start, end in zip(edges, edges[1:]):
@@ -83,9 +98,9 @@ def recognize(path, beats=()):
             indices = [int(np.argmin(np.abs(times - (start + end) / 2)))]
         samples = y[int(start * sr):max(int(start * sr)+1, int(end * sr))]
         rms = float(np.sqrt(np.mean(samples ** 2))) if len(samples) else 0.0
-        result = classify(np.mean(chroma[:, indices], axis=1), rms)
+        result = classify(np.mean(chroma[:, indices], axis=1), rms, np.mean(bass[:, np.minimum(indices, bass.shape[1]-1)], axis=1))
         segments.append({"start_seconds": round(start, 6), "end_seconds": round(end, 6), **result})
     # Do not silently smooth away short or uncertain chord changes. Each
     # beat/window stays addressable by a later client.
-    return {"method": "chroma_template_v1", "grid": method, "duration_seconds": duration,
+    return {"method": "chroma_bass_v2", "grid": method, "duration_seconds": duration,
             "segments": segments, "needs_review": True}
