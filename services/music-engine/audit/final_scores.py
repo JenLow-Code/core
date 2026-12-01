@@ -1,5 +1,5 @@
 """Three original calibration scores with independently specified events."""
-import io,json,sys,collections,subprocess
+import io,json,sys,collections,subprocess,shutil
 from pathlib import Path
 from PIL import Image,ImageOps,ImageFilter
 import verovio,cairosvg,mido,soundfile as sf
@@ -35,7 +35,7 @@ xml+="</part></score-partwise>"
 def keys(r):return collections.Counter((x["midi"],x["startBeats"],x["lengthBeats"],x["scoreStaff"]) for x in r["notes"])
 def log(**d):print("FINAL_SCORE",json.dumps({"score":kind,**d}),flush=True)
 r=parse_score(xml.encode());assert keys(r)==wanted
-root=Path("/tmp/final-score");root.mkdir()
+root=Path("/tmp/final-score")/kind;root.mkdir(parents=True,exist_ok=True)
 (root/"reference.musicxml").write_text(xml)
 tk=verovio.toolkit();tk.setOptions({"pageWidth":2100,"pageHeight":1400,"scale":55,"adjustPageHeight":True,"breaks":"none"})
 assert tk.loadData(xml)
@@ -52,6 +52,24 @@ for variant in ["normal","upside_down"]:
         mid=root/(variant+".mid");info=write_midi(found,mid,allow_unknown=True)
         ons=sum(m.type=="note_on" and m.velocity>0 for t in mido.MidiFile(mid).tracks for m in t)
         wav=root/(variant+".wav")
-        subprocess.run(["fluidsynth","-ni","/usr/share/sounds/sf2/FluidR3_GM.sf2",str(mid),"-F",str(wav),"-r","44100"],check=True,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        log(stage="playback",variant=variant,status="executed",note_ons=ons,frames=sf.info(wav).frames)
+        if shutil.which("fluidsynth") and Path("/usr/share/sounds/sf2/FluidR3_GM.sf2").is_file():
+            subprocess.run(["fluidsynth","-ni","/usr/share/sounds/sf2/FluidR3_GM.sf2",str(mid),"-F",str(wav),"-r","44100"],check=True,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            renderer="fluidsynth"
+        else:
+            # Test-only oscillator renders actual recognized MIDI; not a product synth.
+            import numpy as np
+            song=mido.MidiFile(mid);rate=44100;t=0;active={};events=[]
+            for msg in song:
+                t+=msg.time
+                if msg.type=="note_on" and msg.velocity:active[(msg.channel,msg.note)]=(t,msg.velocity)
+                elif msg.type=="note_off" or (msg.type=="note_on" and not msg.velocity):
+                    onset=active.pop((msg.channel,msg.note),None)
+                    if onset:events.append((onset[0],t,msg.note,onset[1]))
+            data=np.zeros(max(1,int((t+.1)*rate)),dtype=np.float32)
+            for a,b,n,v in events:
+                lo=int(a*rate);hi=min(len(data),int(b*rate));tt=np.arange(max(0,hi-lo))/rate
+                env=np.minimum(1,tt/.015)*np.minimum(1,np.maximum(0,(b-a-tt)/.025))
+                data[lo:hi]+=.08*(v/127)*np.sin(2*np.pi*440*2**((n-69)/12)*tt)*env
+            sf.write(wav,data,rate,subtype="FLOAT");renderer="test_only_midi_oscillator"
+        log(stage="playback",variant=variant,status="executed",note_ons=ons,frames=sf.info(wav).frames,renderer=renderer)
     except Exception as e:log(stage="omr_or_playback",variant=variant,status="failed",error=str(getattr(e,"detail",repr(e))))
