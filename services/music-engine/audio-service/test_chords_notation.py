@@ -80,3 +80,16 @@ class BassContextTests(unittest.TestCase):
         x=np.zeros(12);x[[0,4,7,9]]=1
         self.assertEqual(classify(x,.1,np.eye(12)[0])["label"],"C6")
         self.assertEqual(classify(x,.1,np.eye(12)[9])["label"],"Am7")
+
+
+class ChordReviewTests(unittest.TestCase):
+    def test_bass_ranks_but_does_not_resolve_equivalent_chords(self):
+        x=np.zeros(12);x[[0,4,7,9]]=1
+        for bass,label,other in [(0,"C6","Am7/C"),(9,"Am7","C6/A")]:
+            result=classify(x,.1,np.eye(12)[bass])
+            self.assertEqual(result["label"],label)
+            self.assertTrue(result["ambiguous"])
+            self.assertIsNone(result["selected_label"])
+            self.assertIn(other,[c["display_label"] for c in result["candidates"]])
+    def test_silence_has_no_candidates(self):
+        self.assertEqual(classify(np.zeros(12),0)["candidates"],[])

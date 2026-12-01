@@ -268,6 +268,26 @@ def process(source, output, operation, backend=None, notation=False, requested=N
         if operation in ("analyze", "chords", "all"):
             from chords import recognize
             chart = recognize(mix, report["analysis"]["beats_seconds"])
+            chart["input_sha256"] = report["input"]["sha256"]
+            chart["harmonic_source"] = "mix"
+            # Prefer a separate accompaniment chart when both independent
+            # keyboard and bass stems are available. Keep the mix chart for review.
+            keyboard = next((publish/(s+".wav") for s in ("piano","keys","digital-piano")
+                             if (publish/(s+".wav")).is_file()),None)
+            bass = publish/"bass.wav"
+            if keyboard is not None and bass.is_file():
+                import numpy as np
+                import soundfile as sf
+                k,sr=sf.read(keyboard,dtype="float32",always_2d=True)
+                b,br=sf.read(bass,dtype="float32",always_2d=True)
+                if sr!=br or k.shape!=b.shape:
+                    raise EngineError("Accompaniment stems do not share the mix timeline")
+                acc=work/"accompaniment.wav"
+                sf.write(acc,k+b,sr,subtype="FLOAT")
+                (publish/"chords.mix.json").write_text(json.dumps(chart,indent=2,allow_nan=False),encoding="utf-8")
+                chart=recognize(acc,report["analysis"]["beats_seconds"],bass_path=bass)
+                chart["input_sha256"]=report["input"]["sha256"]
+                chart["harmonic_source"]="separated_keyboard_and_bass"
             (publish / "chords.json").write_text(json.dumps(chart, indent=2, allow_nan=False), encoding="utf-8")
             report["chords"] = {"file": "chords.json", "segments": len(chart["segments"]), "needs_review": True}
         if operation in ("transcribe", "all"):

@@ -26,13 +26,14 @@ def classify(chroma, rms, bass_chroma=None):
     """Return an estimated label plus similarity/margin, not calibrated confidence."""
     c = np.maximum(np.asarray(chroma, dtype=float), 0)
     if c.shape != (12,) or not np.isfinite(c).all() or rms < 1e-4 or c.max() < 1e-8:
-        return {"label": "N", "similarity": 0.0, "margin": 0.0, "ambiguous": True}
+        return {"label": "N", "similarity": 0.0, "margin": 0.0, "ambiguous": True, "selected_label": None, "candidates": [], "alternatives": [], "bass_note": None}
     c /= c.max()
     if np.count_nonzero(c >= 0.30) < 3:
         return {"label": "N", "similarity": 0.0, "margin": 0.0, "ambiguous": True}
     cosine = UNIT @ (c / np.linalg.norm(c))
     missing = np.sum((c < 0.22) * TEMPLATES, axis=1)
-    scores = cosine - 0.12 * missing - 0.018 * (TEMPLATES.sum(axis=1) - 3)
+    harmonic_scores = cosine - 0.12 * missing - 0.018 * (TEMPLATES.sum(axis=1) - 3)
+    scores = harmonic_scores.copy()
     # A bass root is evidence, not proof: inversions remain ambiguous.
     bass = None
     if bass_chroma is not None:
@@ -43,16 +44,35 @@ def classify(chroma, rms, bass_chroma=None):
             if ranked[-1] - ranked[-2] >= 0.30:
                 bass = int(np.argmax(b))
                 scores += np.array([0.06 * b[root] for root, _ in LABELS])
+    # Preserve tonal ambiguity BEFORE applying the bass prior. Bass can rank a
+    # candidate but cannot make an equivalent harmony uniquely correct.
     order = np.argsort(-scores, kind="stable")
     i, j = order[:2]
     root, quality = LABELS[i]
     margin = float(scores[i] - scores[j])
     sim = float(cosine[i])
     label = ROOTS[root] + quality if sim >= 0.72 and not missing[i] else "N"
+    eligible = [int(k) for k in order if cosine[k] >= .72 and not missing[k]
+                and (scores[i]-scores[k] < .09 or np.array_equal(TEMPLATES[i], TEMPLATES[k]))]
+    candidates = []
+    for k in eligible[:6]:
+        r,q = LABELS[k]
+        symbol = ROOTS[r]+q
+        inversion = bass is not None and bass != r and TEMPLATES[k,bass] > 0
+        candidates.append({"label":symbol,
+            "display_label":symbol + "/" + ROOTS[bass] if inversion else symbol,
+            "harmonic_score":round(float(harmonic_scores[k]),4),
+            "rank_score":round(float(scores[k]),4),
+            "bass_matches_root":bool(bass == r) if bass is not None else None})
+    ambiguous = bool(label == "N" or margin < .035 or
+                     any(k != i and (np.array_equal(TEMPLATES[k], TEMPLATES[i]) or
+                     abs(harmonic_scores[i]-harmonic_scores[k]) < .035) for k in eligible))
     return {"label": label, "similarity": round(sim, 4), "margin": round(margin, 4),
-            "ambiguous": bool(label == "N" or margin < 0.035),
+            "ambiguous": ambiguous, "selected_label": None,
+            "review_required": ambiguous,
             "bass_note": ROOTS[bass] if bass is not None else None,
-            "alternatives": [ROOTS[LABELS[k][0]] + LABELS[k][1] for k in order[1:4] if scores[i]-scores[k] < 0.09]}
+            "candidates": candidates,
+            "alternatives": [c["label"] for c in candidates if c["label"] != label]}
 
 
 def boundaries(duration, beats):
@@ -69,7 +89,7 @@ def boundaries(duration, beats):
     return result, "beat_with_gap_fallback" if len(valid) >= 2 else "fixed_0.5_seconds"
 
 
-def recognize(path, beats=()):
+def recognize(path, beats=(), bass_path=None):
     import librosa
     y, sr = librosa.load(path, sr=22050, mono=True)
     duration = len(y) / sr
@@ -77,8 +97,8 @@ def recognize(path, beats=()):
         raise ValueError("Invalid audio")
     edges, method = boundaries(duration, beats)
     if np.max(np.abs(y)) < 1e-4:
-        return {"method": "chroma_bass_v2", "grid": method, "duration_seconds": duration,
-                "segments": [{"start_seconds": 0.0, "end_seconds": duration,
+        return {"method": "chroma_candidates_v3", "grid": method, "duration_seconds": duration,
+                "segments": [{"segment_id":"chord-000000","start_seconds": 0.0, "end_seconds": duration,
                               **classify(np.zeros(12), 0.0)}], "needs_review": True}
     hop = 512
     # Harmonic component suppresses much of the percussion; fixed zero-origin
@@ -86,7 +106,11 @@ def recognize(path, beats=()):
     harmonic = librosa.effects.harmonic(y)
     chroma = librosa.feature.chroma_cqt(y=harmonic, sr=sr, hop_length=hop)
     # Octave-aware low-register pitch-class evidence (C1 to B2).
-    bass = np.abs(librosa.cqt(harmonic, sr=sr, hop_length=hop, fmin=librosa.note_to_hz("C1"), n_bins=36, bins_per_octave=12))
+    low_source = harmonic
+    if bass_path is not None:
+        low_source, _ = librosa.load(bass_path, sr=sr, mono=True)
+        if abs(len(low_source)-len(y))>1: raise ValueError("Bass/accompaniment timeline mismatch")
+    bass = np.abs(librosa.cqt(low_source, sr=sr, hop_length=hop, fmin=librosa.note_to_hz("C1"), n_bins=36, bins_per_octave=12))
     bass = bass[:24].reshape(2, 12, -1).sum(axis=0)
     times = librosa.frames_to_time(np.arange(chroma.shape[1]), sr=sr, hop_length=hop)
     segments = []
@@ -99,8 +123,8 @@ def recognize(path, beats=()):
         samples = y[int(start * sr):max(int(start * sr)+1, int(end * sr))]
         rms = float(np.sqrt(np.mean(samples ** 2))) if len(samples) else 0.0
         result = classify(np.mean(chroma[:, indices], axis=1), rms, np.mean(bass[:, np.minimum(indices, bass.shape[1]-1)], axis=1))
-        segments.append({"start_seconds": round(start, 6), "end_seconds": round(end, 6), **result})
+        segments.append({"segment_id": f"chord-{len(segments):06d}", "start_seconds": round(start, 6), "end_seconds": round(end, 6), **result})
     # Do not silently smooth away short or uncertain chord changes. Each
     # beat/window stays addressable by a later client.
-    return {"method": "chroma_bass_v2", "grid": method, "duration_seconds": duration,
+    return {"method": "chroma_candidates_v3", "grid": method, "duration_seconds": duration,
             "segments": segments, "needs_review": True}
