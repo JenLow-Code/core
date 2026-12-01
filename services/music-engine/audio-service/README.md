@@ -92,3 +92,11 @@ listen to each stem, measure separation and verify timing; run MIDI and MusicXML
 on known notes; record device, memory, wall time and model hashes. Review all
 dependency and model licensing before public/commercial deployment. Do not
 connect to Network until separately requested.
+
+## Chord recognition and shared notation
+
+Run `python engine.py chords recording.wav outputs/chords` for a synchronized chord chart independent of separation. `analyze` and `all` also produce `chords.json` with time ranges, labels, similarity and ambiguity flags. Major/minor, suspended, diminished, augmented, sixth and selected seventh chords are supported; N means no reliable chord. This is a local harmonic chroma/template estimator, not a trained Chordify-equivalent model. Inversions, extended jazz voicings, meter and chord accuracy on real songs remain unvalidated.
+
+`transcribe` and `all` now export MusicXML by default (the existing --musicxml flag remains accepted). All separated tracks share a common clock based on estimated tempo, or a marked 120 BPM fallback, and provisional 4/4 meter. Each nonempty stem gets its own MIDI and MusicXML plus unquantized note-event JSON in seconds and beats. `all` also creates arrangement.mid, arrangement.musicxml and arrangement.notes.json, containing named parts and shared timing. Silent/unrecognized parts are retained in JSON and omitted from notation rather than inventing notes. MusicXML is quantized to a provisional sixteenth/triplet grid and contains no external DTD; it is intended for the existing standard notation import path, not a new frontend. Piano hand separation, rubato/tempo maps, key spelling, dynamics, lyrics, ornaments, and exact rhythmic engraving are not guaranteed. The original waveform and timestamped predictions remain the reference. No product placement, service deployment or app integration has been decided.
+
+Synthetic tests check the chord templates, one generated audio chord, shared MIDI timing and separate score parts. They do not prove neural transcription accuracy or real-song chord accuracy.

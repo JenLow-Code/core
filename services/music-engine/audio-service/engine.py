@@ -173,27 +173,29 @@ def analyze(path):
             "beats_seconds": beat_times, "key": key, "needs_review": True}
 
 
-def transcribe(path, out, notation=False):
+def transcribe(path, out, notation=False, reference=None):
     from basic_pitch.inference import predict
+    from notation import clock, retime_midi, write_score
+    reference = reference or clock()
     _, midi, notes = predict(str(path))
     name = path.stem
     midi_path = out / (name + ".mid")
-    midi.write(str(midi_path))
+    retime_midi(midi, name, reference).write(str(midi_path))
     events = [{"start_seconds": float(n[0]), "end_seconds": float(n[1]),
-               "midi_pitch": int(n[2]), "amplitude": float(n[3])}
+               "midi_pitch": int(n[2]), "amplitude": float(n[3]),
+               "start_beats": float(n[0]) * reference["bpm"] / 60,
+               "length_beats": (float(n[1])-float(n[0])) * reference["bpm"] / 60}
               for n in notes]
     notes_path = out / (name + ".notes.json")
     notes_path.write_text(json.dumps(events, indent=2, allow_nan=False), encoding="utf-8")
     result = {"midi": midi_path.name, "notes": notes_path.name, "note_count": len(events),
-              "needs_review": True}
-    if notation:
-        if not events:
-            raise EngineError("No detected notes; cannot export meaningful notation")
-        from music21 import converter
+              "clock": reference, "needs_review": True}
+    if notation and events:
         xml = out / (name + ".musicxml")
-        score = converter.parse(str(midi_path))
-        score.write("musicxml", fp=str(xml))
+        write_score(midi_path, xml, [name])
         result["musicxml"] = xml.name
+    elif notation:
+        result["warning"] = "No notes detected; no score generated"
     return result
 
 
@@ -227,11 +229,21 @@ def process(source, output, operation, backend=None, notation=False):
         if operation in ("normalize", "all"):
             shutil.copyfile(mix, publish / "mix.wav")
             report["normalized_audio"] = "mix.wav"
-        if operation in ("analyze", "all"):
+        if operation in ("analyze", "chords", "transcribe", "all"):
             report["analysis"] = analyze(mix)
+        if operation in ("analyze", "chords", "all"):
+            from chords import recognize
+            chart = recognize(mix, report["analysis"]["beats_seconds"])
+            (publish / "chords.json").write_text(json.dumps(chart, indent=2, allow_nan=False), encoding="utf-8")
+            report["chords"] = {"file": "chords.json", "segments": len(chart["segments"]), "needs_review": True}
         if operation in ("transcribe", "all"):
             paths = [publish / (stem + ".wav") for stem in STEMS] if operation == "all" else [mix]
-            report["transcriptions"] = {p.stem: transcribe(p, publish, notation) for p in paths}
+            from notation import clock, combine
+            bpm = report["analysis"]["tempo_bpm"]
+            reference = clock(bpm if bpm is not None and 20 <= bpm <= 300 else None)
+            report["transcriptions"] = {p.stem: transcribe(p, publish, notation, reference) for p in paths}
+            if operation == "all":
+                report["arrangement"] = combine(publish, report["transcriptions"], reference, notation)
         (publish / "manifest.json").write_text(json.dumps(report, indent=2, allow_nan=False),
                                                encoding="utf-8")
         if output.exists() or output.is_symlink():
@@ -242,7 +254,7 @@ def process(source, output, operation, backend=None, notation=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["normalize", "separate", "analyze", "transcribe", "all"])
+    parser.add_argument("operation", choices=["normalize", "separate", "analyze", "chords", "transcribe", "all"])
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--runtime", type=Path, default=os.getenv("JENLOW_MSST_RUNTIME"))
@@ -259,7 +271,7 @@ def main():
             backend = Mega53(args.runtime, args.models, args.model_python, args.device)
         if args.musicxml and args.operation not in ("all", "transcribe"):
             raise EngineError("--musicxml requires transcribe or all")
-        print(json.dumps(process(args.source, args.output, args.operation, backend, args.musicxml),
+        print(json.dumps(process(args.source, args.output, args.operation, backend, args.operation in ("transcribe", "all")),
                          indent=2, allow_nan=False))
         return 0
     except Exception as exc:
