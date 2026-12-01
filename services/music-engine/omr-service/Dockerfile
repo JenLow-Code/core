@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv ca-certificates curl ghostscript xvfb xauth \
     tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
     tesseract-ocr-deu tesseract-ocr-por fonts-dejavu-core \
-    libasound2t64 libfreetype6 libfontconfig1 && \
+    libasound2t64 libfreetype6 libfontconfig1 fluidsynth ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 ARG AUDIVERIS_VERSION=5.11.0
 ARG AUDIVERIS_SHA256=f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3
@@ -21,7 +21,7 @@ WORKDIR /service
 COPY requirements.txt /service/requirements.txt
 RUN python3 -m venv /venv \
   && /venv/bin/pip install --no-cache-dir -r /service/requirements.txt
-COPY app.py musicxml.py /service/
+COPY app.py musicxml.py render_score.py /service/
 ENV PATH="/venv/bin:${PATH}"
 RUN useradd --create-home --uid 10001 omr && chown -R omr:omr /service
 USER omr
