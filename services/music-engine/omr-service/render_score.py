@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 import subprocess
 import tempfile
@@ -44,7 +43,7 @@ def ticks(value):
 def parse(xml: bytes, default_bpm=None):
     if not xml or len(xml) > MAX_BYTES:
         raise ScoreError("MusicXML size exceeds limit")
-    root = ET.fromstring(xml, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    root = ET.fromstring(xml, forbid_dtd=False, forbid_entities=True, forbid_external=True)
     for element in root.iter():
         element.tag = element.tag.rsplit("}", 1)[-1]
     if root.tag != "score-partwise":
@@ -229,7 +228,7 @@ def make_midi(tracks, tempos, end, destination):
     for part, channel in zip(tracks, channels):
         track = midi.add_track(part["name"])
         track.append(mido.Message("program_change", channel=channel, program=part["program"]))
-        # Union simultaneous overlapping notes of identical pitch on the same instrument;
+        # Reject overlapping notes of identical pitch on the same instrument;
         # MIDI channels cannot represent independent note-offs for identical pitches.
         by_pitch = defaultdict(list)
         for start, stop, pitch in part["notes"]:
@@ -314,16 +313,22 @@ def main():
     try:
         source = "musicxml"
         if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
-            from app import analyze_score, MAX_IMAGE_BYTES
+            from app import _run_audiveris, preprocess, MAX_IMAGE_BYTES
             if len(data) > MAX_IMAGE_BYTES:
                 raise ScoreError("Image too large")
-            data = analyze_score(data)["musicXml"].encode("utf-8")
+            data = _run_audiveris(preprocess(data))
+            source = "audiveris"
+        elif suffix == ".pdf":
+            from app import _run_audiveris
+            if not data.startswith(b"%PDF-"):
+                raise ScoreError("Invalid PDF signature")
+            data = _run_audiveris(data, "original.pdf")
             source = "audiveris"
         elif suffix == ".mxl":
             from musicxml import extract_xml
             data = extract_xml(data, args.input.name)
         elif suffix not in {".xml", ".musicxml"}:
-            raise ScoreError("Unsupported input type; convert PDF to MusicXML or image first")
+            raise ScoreError("Unsupported input type")
         print(json.dumps(render(data, args.output, args.soundfont, args.tempo, args.stems, source), indent=2))
     except (ScoreError, OSError, subprocess.SubprocessError) as exc:
         parser.exit(1, "Rendering failed: " + str(exc) + "\n")
