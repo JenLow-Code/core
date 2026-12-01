@@ -1,7 +1,9 @@
 -- Network-only additive migration: shareable codes and mutual contact consent.
 CREATE TABLE net_contact_codes (
  profile_id TEXT PRIMARY KEY NOT NULL REFERENCES net_identity_profiles(id) ON DELETE CASCADE,
- code TEXT UNIQUE NOT NULL CHECK(length(code)=20 AND code NOT GLOB '*[^0-9A-F]*'),
+ code TEXT UNIQUE NOT NULL CHECK(length(code)=8 AND substr(code,1,4) NOT GLOB '*[^0-9]*' AND substr(code,5,4) NOT GLOB '*[^A-HJ-NP-Z]*'),
+ attempt_bucket INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 10),
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE net_contacts (
