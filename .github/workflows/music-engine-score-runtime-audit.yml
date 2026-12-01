@@ -1,0 +1,63 @@
+name: Music Engine direct score recognition audit
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['.github/workflows/music-engine-score-runtime-audit.yml']
+  workflow_dispatch:
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [chula, allegretto, degraded, difficult]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify native runtime dependencies
+        run: |
+          command -v xvfb-run || { sudo apt-get update && sudo apt-get install -y xvfb xauth; }
+          command -v tesseract || { sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng; }
+          tesseract --list-langs
+      - name: Install pinned Audiveris executable and Python dependencies
+        run: |
+          curl -fsSL --retry 2 -o /tmp/audiveris.deb https://github.com/Audiveris/audiveris/releases/download/5.11.0/Audiveris-5.11.0-ubuntu24.04-x86_64.deb
+          echo 'f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3  /tmp/audiveris.deb' | sha256sum -c -
+          dpkg-deb -x /tmp/audiveris.deb /tmp/audiveris
+          test -x /tmp/audiveris/opt/audiveris/bin/Audiveris
+          python -m pip install -r services/music-engine/omr-service/requirements.txt
+      - name: Actual Audiveris recognition, no fixture substitution
+        env:
+          AUDIVERIS_BIN: /tmp/audiveris/opt/audiveris/bin/Audiveris
+          OMR_TIMEOUT_SECONDS: '150'
+          SAMPLE: ${{ matrix.sample }}
+        working-directory: services/music-engine/omr-service
+        run: |
+          case "$SAMPLE" in
+            chula) file=chula.png;;
+            allegretto|degraded) file=allegretto.png;;
+            difficult) file=autothreshold_test.JPG;;
+          esac
+          curl -fsSL --retry 2 -o /tmp/score-image "https://raw.githubusercontent.com/Audiveris/audiveris-eg/9ddaeb8948ed3fd55268ab0f63dd4b7e2fc14623/data/examples/$file"
+          python -u - <<'PY'
+          import io, json, os, time
+          from pathlib import Path
+          from PIL import Image, ImageOps, ImageEnhance, ImageFilter
+          from app import analyze_score
+          data=Path("/tmp/score-image").read_bytes()
+          name=os.environ["SAMPLE"]
+          if name=="degraded":
+              im=ImageOps.grayscale(Image.open(io.BytesIO(data))).rotate(3,expand=True,fillcolor=230)
+              im=ImageEnhance.Contrast(im).enhance(.7).filter(ImageFilter.GaussianBlur(.6))
+              b=io.BytesIO();im.save(b,format="JPEG",quality=65);data=b.getvalue()
+          start=time.monotonic()
+          try:
+              r=analyze_score(data)
+              print("DIRECT_OMR_AUDIT",json.dumps({"sample":name,"status":"executed","notes":len(r["notes"]),"measures":r["measureCount"],"parts":r["parts"],"first_notes":r["notes"][:8],"warnings":r["warnings"],"seconds":round(time.monotonic()-start,2)}))
+          except Exception as e:
+              print("DIRECT_OMR_AUDIT",json.dumps({"sample":name,"status":"failed","error":str(getattr(e,"detail",repr(e))),"seconds":round(time.monotonic()-start,2)}))
+              raise
+          PY
