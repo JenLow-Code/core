@@ -1,0 +1,70 @@
+name: Music Engine stabilization benchmarks
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['services/music-engine/audit/stabilization*.py', '.github/workflows/music-engine-stabilization.yml']
+  workflow_dispatch:
+jobs:
+  solo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/music-engine/audio-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install -r requirements-transcription.txt
+      - name: Fetch known-pitch recordings
+        run: |
+          mkdir -p /tmp/jenlow-samples
+          curl -fsSL --retry 2 -o /tmp/jenlow-samples/violin.wav "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Violin/Arco%20Vib/LLVln_ArcoVib_A4_p.wav"
+          curl -fsSL --retry 2 -o /tmp/jenlow-samples/saxophone.wav https://raw.githubusercontent.com/nbrosowsky/tonejs-instruments/622c2f1c32c8cfce4158ddc3eb26e518ddef37e5/samples/saxophone/A4.wav
+          curl -fsSL --retry 2 -o /tmp/jenlow-samples/bass.wav https://raw.githubusercontent.com/nbrosowsky/tonejs-instruments/622c2f1c32c8cfce4158ddc3eb26e518ddef37e5/samples/bass-electric/E2.wav
+      - run: PYTHONPATH=. python -u ../audit/stabilization_solo.py
+  ensemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [trio, jazz]
+    defaults:
+      run:
+        working-directory: services/music-engine/audio-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install -r requirements-transcription.txt
+      - name: Install local CPU inference dependencies
+        run: |
+          python -m pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install tqdm ml_collections loralib wandb omegaconf==2.2.3 matplotlib beartype==0.14.1 rotary_embedding_torch==0.3.5 einops==0.8.1 hyper_connections==0.1.11
+      - name: Provision model and samples
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          git clone --depth 1 --branch v1.0.21 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/MSST
+          mkdir -p /tmp/mega-models /tmp/jenlow-samples
+          for file in mvsep_mega_model_bs_roformer_53_stems.yaml mvsep_mega_model_bs_roformer_53_stems_v1.ckpt; do
+            curl -fsSL --retry 2 -o "/tmp/mega-models/$file" "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/$file"
+          done
+          if [ "$MODE" = trio ]; then
+            curl -fsSL -o /tmp/jenlow-samples/voice.wav https://raw.githubusercontent.com/spotify/basic-pitch/fa5997af0a8210982619003269994a1be25eddf3/tests/resources/vocadito_10.wav
+            curl -fsSL -o /tmp/jenlow-samples/violin.wav "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Violin/Arco%20Vib/LLVln_ArcoVib_A4_p.wav"
+          else
+            base=https://raw.githubusercontent.com/pnlong/jazzsamba-demo/62d2bab9c6bc66fd413e693cb986d87ee9ee455c/audio/async/07-blue_bossa/better/preview
+            curl -fsSL --retry 2 -o /tmp/jenlow-samples/mixture.mp3 "$base/mixture.mp3"
+            for name in bass piano drums trumpet; do curl -fsSL --retry 2 -o "/tmp/jenlow-samples/$name.mp3" "$base/stems/$name.mp3"; done
+            curl -fsSL --retry 2 -o /tmp/jenlow-samples/saxophone.mp3 "$base/stems/saxophone_alto.mp3"
+          fi
+      - name: Actual separation, analysis, chords and transcription
+        env:
+          MODE: ${{ matrix.mode }}
+        run: OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONPATH=. python -u ../audit/stabilization_ensemble.py "$MODE"

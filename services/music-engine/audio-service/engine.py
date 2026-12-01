@@ -21,7 +21,7 @@ HASHES = {
 }
 STEMS = {"violin": ("violin",), "piano": ("piano",), "voice": ("vocal", "vocals")}
 ALL_STEMS = {**STEMS, "bass": ("bass",), "saxophone": ("saxophone",), "drums": ("drums",),
-             "keys": ("keys",), "percussion": ("percussion",), "digital-piano": ("digital-piano",)}
+             "keys": ("keys",), "percussion": ("percussion",), "digital-piano": ("digital-piano",), "trumpet": ("trumpet",)}
 
 
 class EngineError(RuntimeError):
@@ -188,7 +188,7 @@ def transcribe(path, out, notation=False, reference=None, instrument=None, metho
         notes_path.write_text(json.dumps(events, indent=2), encoding="utf-8")
         return {"onsets": notes_path.name, "onset_count": len(events), "needs_review": True,
                 "warning": "Unclassified percussive onsets only; no fabricated pitched notes or drum notation"}
-    if method == "mono" or (method == "auto" and name in ("violin", "bass", "saxophone")):
+    if method == "mono" or (method == "auto" and name in ("violin", "bass", "saxophone", "trumpet")):
         notes = mono_notes(path, name)
         midi = pretty_midi.PrettyMIDI()
         part = pretty_midi.Instrument(0)
@@ -221,7 +221,7 @@ def transcribe(path, out, notation=False, reference=None, instrument=None, metho
     return result
 
 
-def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto"):
+def process(source, output, operation, backend=None, notation=False, requested=None, instrument=None, method="auto", source_reference=None):
     """Atomic job directory; incomplete jobs are not exposed as successful results."""
     requested = tuple(requested or STEMS)
     if len(set(requested)) != len(requested) or any(s not in ALL_STEMS for s in requested):
@@ -240,6 +240,8 @@ def process(source, output, operation, backend=None, notation=False, requested=N
         mixture = normalize(source, mix)
         report = {"schema_version": 1, "operation": operation, "status": "completed",
                   "input": {"sha256": sha256(source), **mixture}, "needs_review": True}
+        if source_reference:
+            report["source_reference"] = {**source_reference, "recording_identity_verified": False}
         if operation in ("separate", "all"):
             if backend is None:
                 raise EngineError("A configured local separation model is required")
@@ -318,7 +320,7 @@ def main():
                     if media is None:
                         raise EngineError(json.dumps(ref) + ": provide an authorized source file or direct media URL; protected streams are not extracted")
                     source = download(media, Path(tmp)/"media", args.allow_media_host)
-                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method)
+                report = process(source, args.output, args.operation, backend, args.operation in ("transcribe", "all"), args.stems, args.instrument, args.method, ref)
                 # Reference is not proof of recording identity; user supplies corresponding audio.
                 print(json.dumps({**report, "source_reference": ref}, indent=2, allow_nan=False))
         else:
