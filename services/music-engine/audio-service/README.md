@@ -1,0 +1,94 @@
+# JenLow Music Engine — standalone audio processing
+
+No frontend, API gateway, Supabase, Cloudflare deployment, OMR or scanner changes.
+This is a local Python CLI/library for authorized local audio/video files, not a
+public HTTP endpoint. No paid processing API and no upload to third parties.
+
+## Setup
+
+Python 3.10/3.11, FFmpeg on PATH, git. From this directory:
+
+    python -m venv .venv
+    # Activate the virtual environment appropriate for your OS.
+    python -m pip install -r requirements.txt
+    python -m unittest -v
+
+Optional audio-to-MIDI / provisional MusicXML (install in a clean Python 3.10/3.11 environment):
+
+    python -m pip install -r requirements-transcription.txt
+
+## Local operations
+
+    python engine.py normalize recording.mp4 outputs/normalized
+    python engine.py analyze recording.wav outputs/analysis
+    python engine.py transcribe piano.wav outputs/midi --musicxml
+
+The input must be a local file you have permission to process. No YouTube URL
+retrieval is implemented. Stereo 44.1 kHz float WAV is the common timeline;
+mono is duplicated, multichannel audio is downmixed. Input is limited to 600
+seconds and 1 GiB. No per-stem normalization. Each successful job produces
+manifest.json and is published only after all requested operations complete.
+The destination must not already exist.
+
+## Real violin, piano and voice separation
+
+Selected model: MVSep Mega 53 stems v1, BS-RoFormer, by ZFTurbo. This is a genuine
+multi-instrument model, including violin, piano and vocal heads, NOT Demucs
+"other" renamed as violin. Model author declares MIT licensing of these weights:
+https://github.com/ZFTurbo/Music-Source-Separation-Training/issues/245
+Release: https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.21
+
+Provision a separate trusted runtime checkout (avoid mixing its training
+dependencies with Basic Pitch):
+
+    git clone https://github.com/ZFTurbo/Music-Source-Separation-Training.git
+    git -C Music-Source-Separation-Training checkout ea7eb9c20ea0e3f94368a30fc1654b51cdd55789
+
+Set up the upstream inference environment following its installation instructions.
+Its full requirements contain training/GUI packages and are not an optimized
+inference lockfile; installing that environment is a remaining validation step.
+Use a matched PyTorch/torchaudio CUDA build on the GPU host.
+Download the YAML and checkpoint assets from the pinned release above to a
+local model folder. The adapter verifies both exact SHA-256 digests before
+loading; only trust the pinned upstream code and checkpoint. The checkpoint is
+a PyTorch pickle, so never substitute untrusted weights. Model assets are not
+committed to GitHub. Download once during provisioning; subsequent inference
+does not require a paid API.
+
+    python engine.py separate recording.wav outputs/stems --runtime /path/to/Music-Source-Separation-Training --models /path/to/models --model-python /path/to/msst/venv/bin/python --device cuda
+
+On Windows use the separate runtime's Scripts/python.exe path. Use --device
+cpu for CPU-only runs or auto to defer device choice to upstream. The model
+author recommends >=16 GB VRAM even for batch size 1; the RTX A4000 is at
+the recommended minimum, so successful inference and speed are not guaranteed.
+
+Exports violin.wav, piano.wav and voice.wav with matching sample count and
+sample rate. Start sample is zero on the decoded mix timeline; duration checks
+do not establish perceptual alignment. Missing stems or wrong lengths fail
+rather than inventing tracks. The 53-head upstream implementation writes all
+heads temporarily, then the service retains only the requested three. Temporary
+disk usage can be substantial. The stems do not necessarily reconstruct the
+mixture and may contain bleed, overlap or artifacts. Silent stems are reported
+with peak/RMS, not proof of absence. A digital piano might be assigned to its
+separate digital-piano head; this version does not merge overlapping heads.
+
+Run all operations together with:
+
+    python engine.py all recording.wav outputs/full --runtime /path/to/MSST --models /path/to/models --model-python /path/to/python --device cuda --musicxml
+
+Basic Pitch returns estimated MIDI and timestamped note events per stem.
+MusicXML is an approximate MIDI-to-score conversion, not verified engraving.
+Tempo and global key are estimates (not a chord progression); meter, chord
+recognition and pitch accuracy remain unvalidated. No music generation.
+
+## Verification and release gate
+
+The unit tests use a synthesized waveform and a fake separation adapter to
+exercise conversion, export naming, exact length, error paths and atomic
+publication. They do NOT validate the neural model. Before declaring real
+separation operational, provision the exact model and runtime, run a licensed
+recording containing independently available violin, piano and vocal references,
+listen to each stem, measure separation and verify timing; run MIDI and MusicXML
+on known notes; record device, memory, wall time and model hashes. Review all
+dependency and model licensing before public/commercial deployment. Do not
+connect to Network until separately requested.

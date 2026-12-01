@@ -1,0 +1,83 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import shutil
+import numpy as np
+import soundfile as sf
+from engine import EngineError, RATE, export_stems, inspect_wav, process
+
+
+class FakeBackend:
+    """Fixture adapter only. This does not test neural separation accuracy."""
+    name = "test-fixture"
+
+    def separate(self, mix, output):
+        result = output / "mix"
+        result.mkdir()
+        for name in ("violin", "piano", "vocal"):
+            shutil.copyfile(mix, result / (name + ".wav"))
+        return result
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required")
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "source.wav"
+        t = np.arange(24000) / 24000
+        sf.write(self.source, 0.2 * np.sin(2 * np.pi * 440 * t), 24000)
+
+    def test_normalize_real_audio(self):
+        output = self.root / "normal"
+        report = process(self.source, output, "normalize")
+        self.assertEqual(report["input"]["frames"], RATE)
+        self.assertEqual(inspect_wav(output / "mix.wav")["channels"], 2)
+        self.assertTrue((output / "manifest.json").is_file())
+
+    def test_three_named_synchronized_exports(self):
+        output = self.root / "stems"
+        report = process(self.source, output, "separate", FakeBackend())
+        self.assertEqual(set(report["stems"]), {"violin", "piano", "voice"})
+        for entry in report["stems"].values():
+            self.assertEqual(entry["frames"], RATE)
+            self.assertEqual(entry["start_sample"], 0)
+            self.assertTrue((output / entry["file"]).is_file())
+
+    def test_no_model_no_fake_output(self):
+        output = self.root / "failed"
+        with self.assertRaises(EngineError):
+            process(self.source, output, "separate")
+        self.assertFalse(output.exists())
+
+    def test_other_is_not_violin(self):
+        raw = self.root / "raw"
+        raw.mkdir()
+        with self.assertRaisesRegex(EngineError, "violin"):
+            export_stems(raw, self.root, {"frames": RATE})
+
+    def test_mismatch_rejected(self):
+        raw = self.root / "raw"
+        raw.mkdir()
+        sf.write(raw / "violin.wav", np.zeros((RATE - 1, 2)), RATE)
+        with self.assertRaisesRegex(EngineError, "length mismatch"):
+            export_stems(raw, self.root, {"frames": RATE})
+
+    def test_existing_output_preserved(self):
+        output = self.root / "exists"
+        output.mkdir()
+        with self.assertRaises(EngineError):
+            process(self.source, output, "normalize")
+
+    def test_failed_backend_no_partial_publish(self):
+        output = self.root / "failed"
+        with patch.object(FakeBackend, "separate", side_effect=EngineError("model failed")):
+            with self.assertRaises(EngineError):
+                process(self.source, output, "separate", FakeBackend())
+        self.assertFalse(output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

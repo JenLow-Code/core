@@ -1,0 +1,271 @@
+"""Standalone local audio processing. No network, database or frontend calls."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RATE = 44100
+MAX_SECONDS = 600
+MODEL_VERSION = "v1.0.21"
+MODEL_COMMIT = "ea7eb9c20ea0e3f94368a30fc1654b51cdd55789"
+CONFIG = "mvsep_mega_model_bs_roformer_53_stems.yaml"
+WEIGHTS = "mvsep_mega_model_bs_roformer_53_stems_v1.ckpt"
+HASHES = {
+    CONFIG: "7e198062a251587088adb91215a4f44ab59e67bd62fcc805cf54d6e7dfc51103",
+    WEIGHTS: "c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f",
+}
+STEMS = {"violin": ("violin",), "piano": ("piano",), "voice": ("vocal", "vocals")}
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+def run(args, timeout=3600, cwd=None):
+    try:
+        p = subprocess.run([str(x) for x in args], cwd=cwd, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, errors="replace", timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EngineError(f"Unable to execute {args[0]}: {exc}") from exc
+    if p.returncode:
+        raise EngineError(f"{args[0]} exited {p.returncode}: {p.stdout[-4000:]}")
+    return p.stdout
+
+
+def require_file(path):
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise EngineError(f"Local file not found: {path}")
+    return path
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_wav(path, expected_frames=None):
+    import numpy as np
+    import soundfile as sf
+    with sf.SoundFile(path) as f:
+        if f.samplerate != RATE or f.channels != 2 or f.frames <= 0:
+            raise EngineError(f"Expected nonempty stereo {RATE} Hz audio: {path}")
+        if expected_frames is not None and f.frames != expected_frames:
+            raise EngineError(f"Stem length mismatch: {path}: {f.frames} vs {expected_frames}")
+        frames = f.frames
+        peak = 0.0
+        sumsq = 0.0
+        for block in f.blocks(blocksize=65536, dtype="float32", always_2d=True):
+            if not np.isfinite(block).all():
+                raise EngineError(f"Nonfinite samples: {path}")
+            peak = max(peak, float(np.max(np.abs(block))))
+            sumsq += float(np.sum(block.astype("float64") ** 2))
+    return {"frames": frames, "sample_rate": RATE, "channels": 2,
+            "duration_seconds": frames / RATE, "peak": peak,
+            "rms": (sumsq / (frames * 2)) ** 0.5}
+
+
+def normalize(source, target):
+    """Decode the first audio stream to a common timeline, no independent gain changes."""
+    source = require_file(source)
+    if source.stat().st_size > 1024 ** 3:
+        raise EngineError("Input exceeds the 1 GiB local safety limit")
+    run(["ffmpeg", "-nostdin", "-v", "error", "-n", "-protocol_whitelist",
+         "file,pipe", "-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn",
+         "-t", str(MAX_SECONDS + 1), "-ar", str(RATE), "-ac", "2",
+         "-c:a", "pcm_f32le", target], timeout=180)
+    info = inspect_wav(target)
+    if info["frames"] > MAX_SECONDS * RATE:
+        raise EngineError(f"Recording exceeds {MAX_SECONDS} seconds; not silently truncated")
+    return info
+
+
+class Mega53:
+    """Adapter to the pinned, locally installed MSST inference runtime."""
+    name = "mvsep-mega-53-v1"
+
+    def __init__(self, runtime, models, python, device):
+        self.runtime = Path(runtime).expanduser().resolve()
+        self.models = Path(models).expanduser().resolve()
+        self.python = str(require_file(python))
+        self.device = device
+
+    def verify(self):
+        actual = run(["git", "-C", self.runtime, "rev-parse", "HEAD"], timeout=15).strip()
+        if actual != MODEL_COMMIT:
+            raise EngineError("MSST runtime commit does not match the reviewed model release")
+        require_file(self.runtime / "inference.py")
+        for filename, digest in HASHES.items():
+            path = require_file(self.models / filename)
+            if sha256(path) != digest:
+                raise EngineError(f"Model integrity check failed: {filename}")
+
+    def separate(self, mix, output):
+        self.verify()
+        # The release emits all 53 outputs, including overlapping instrument families.
+        # Only the three explicitly requested instrument heads are exported by JenLow.
+        command = [self.python, self.runtime / "inference.py", "--model_type", "bs_roformer",
+                   "--config_path", self.models / CONFIG, "--start_check_point",
+                   self.models / WEIGHTS, "--input_folder", mix.parent,
+                   "--store_dir", output, "--pcm_type", "FLOAT",
+                   "--filename_template", "{file_name}/{instr}", "--disable_detailed_pbar"]
+        if self.device == "cpu":
+            command.append("--force_cpu")
+        elif self.device == "cuda":
+            command += ["--device_ids", "0"]
+            run([self.python, "-c", "import torch; assert torch.cuda.is_available(), 'CUDA unavailable'"],
+                timeout=60)
+        run(command, cwd=self.runtime, timeout=7200)
+        return output / mix.stem
+
+
+def export_stems(source_dir, out, mixture):
+    results = {}
+    for stem, aliases in STEMS.items():
+        candidates = [source_dir / (alias + ".wav") for alias in aliases
+                      if (source_dir / (alias + ".wav")).is_file()]
+        if len(candidates) != 1:
+            raise EngineError(f"Expected exactly one explicit {stem} output, found {len(candidates)}")
+        info = inspect_wav(candidates[0], mixture["frames"])
+        destination = out / (stem + ".wav")
+        shutil.copyfile(candidates[0], destination)
+        results[stem] = {**info, "file": destination.name, "start_sample": 0,
+                         "sha256": sha256(destination), "needs_review": True}
+    return results
+
+
+def analyze(path):
+    import librosa
+    import numpy as np
+    audio, sr = librosa.load(path, sr=22050, mono=True)
+    if not np.isfinite(audio).all() or len(audio) < sr or float(np.max(np.abs(audio))) < 1e-5:
+        return {"tempo_bpm": None, "beats_seconds": [], "key": None, "needs_review": True}
+    tempo, beats = librosa.beat.beat_track(y=audio, sr=sr)
+    bpm = float(np.asarray(tempo).reshape(-1)[0])
+    beat_times = librosa.frames_to_time(beats, sr=sr).tolist()
+    chroma = librosa.feature.chroma_cqt(y=audio, sr=sr).mean(axis=1)
+    # Krumhansl-Schmuckler profile correlation, a global tonal estimate only.
+    major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+    minor = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+    keys = []
+    if float(np.std(chroma)) > 1e-8:
+        for mode, profile in (("major", major), ("minor", minor)):
+            for root in range(12):
+                score = float(np.corrcoef(chroma, np.roll(profile, root))[0, 1])
+                keys.append((score, root, mode))
+    keys.sort(reverse=True)
+    key = None
+    if keys and keys[0][0] >= 0.3:
+        score, root, mode = keys[0]
+        key = {"tonic": ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"][root],
+               "mode": mode, "profile_correlation": score,
+               "margin": score - keys[1][0]}
+    return {"tempo_bpm": bpm if np.isfinite(bpm) and bpm > 0 else None,
+            "beats_seconds": beat_times, "key": key, "needs_review": True}
+
+
+def transcribe(path, out, notation=False):
+    from basic_pitch.inference import predict
+    _, midi, notes = predict(str(path))
+    name = path.stem
+    midi_path = out / (name + ".mid")
+    midi.write(str(midi_path))
+    events = [{"start_seconds": float(n[0]), "end_seconds": float(n[1]),
+               "midi_pitch": int(n[2]), "amplitude": float(n[3])}
+              for n in notes]
+    notes_path = out / (name + ".notes.json")
+    notes_path.write_text(json.dumps(events, indent=2, allow_nan=False), encoding="utf-8")
+    result = {"midi": midi_path.name, "notes": notes_path.name, "note_count": len(events),
+              "needs_review": True}
+    if notation:
+        if not events:
+            raise EngineError("No detected notes; cannot export meaningful notation")
+        from music21 import converter
+        xml = out / (name + ".musicxml")
+        score = converter.parse(str(midi_path))
+        score.write("musicxml", fp=str(xml))
+        result["musicxml"] = xml.name
+    return result
+
+
+def process(source, output, operation, backend=None, notation=False):
+    """Atomic job directory; incomplete jobs are not exposed as successful results."""
+    source = require_file(source)
+    output = Path(output).expanduser().absolute()
+    if output.exists() or output.is_symlink():
+        raise EngineError("Output directory must not already exist")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".jenlow-", dir=output.parent) as tmp:
+        work = Path(tmp)
+        input_dir, publish = work / "input", work / "publish"
+        input_dir.mkdir()
+        publish.mkdir()
+        mix = input_dir / "mix.wav"
+        mixture = normalize(source, mix)
+        report = {"schema_version": 1, "operation": operation, "status": "completed",
+                  "input": {"sha256": sha256(source), **mixture}, "needs_review": True}
+        if operation in ("separate", "all"):
+            if backend is None:
+                raise EngineError("A configured local separation model is required")
+            # Full 53-stem float export + three delivered stems + working headroom.
+            if shutil.disk_usage(work).free < mixture["frames"] * 2 * 4 * 60 + 512 * 1024 ** 2:
+                raise EngineError("Insufficient temporary disk space for 53-stem inference")
+            raw = work / "raw"
+            raw.mkdir()
+            report["stems"] = export_stems(backend.separate(mix, raw), publish, mixture)
+            report["model"] = backend.name
+            report["model_release"] = MODEL_VERSION
+        if operation in ("normalize", "all"):
+            shutil.copyfile(mix, publish / "mix.wav")
+            report["normalized_audio"] = "mix.wav"
+        if operation in ("analyze", "all"):
+            report["analysis"] = analyze(mix)
+        if operation in ("transcribe", "all"):
+            paths = [publish / (stem + ".wav") for stem in STEMS] if operation == "all" else [mix]
+            report["transcriptions"] = {p.stem: transcribe(p, publish, notation) for p in paths}
+        (publish / "manifest.json").write_text(json.dumps(report, indent=2, allow_nan=False),
+                                               encoding="utf-8")
+        if output.exists() or output.is_symlink():
+            raise EngineError("Output directory appeared while processing")
+        publish.rename(output)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=["normalize", "separate", "analyze", "transcribe", "all"])
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--runtime", type=Path, default=os.getenv("JENLOW_MSST_RUNTIME"))
+    parser.add_argument("--models", type=Path, default=os.getenv("JENLOW_MSST_MODELS"))
+    parser.add_argument("--model-python", default=os.getenv("JENLOW_MSST_PYTHON", sys.executable))
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--musicxml", action="store_true", help="Export provisional notation from MIDI")
+    args = parser.parse_args()
+    try:
+        backend = None
+        if args.operation in ("separate", "all"):
+            if not args.runtime or not args.models:
+                raise EngineError("Set --runtime and --models to the local MSST installation")
+            backend = Mega53(args.runtime, args.models, args.model_python, args.device)
+        if args.musicxml and args.operation not in ("all", "transcribe"):
+            raise EngineError("--musicxml requires transcribe or all")
+        print(json.dumps(process(args.source, args.output, args.operation, backend, args.musicxml),
+                         indent=2, allow_nan=False))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"status": "failed", "error": str(exc)}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
