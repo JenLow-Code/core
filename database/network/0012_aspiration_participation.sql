@@ -148,3 +148,10 @@ BEGIN
  w.owner_profile_id,NEW.actor_id,'aspirations','aspiration_encouraged',
  NEW.aspiration_id||':'||NEW.actor_id,NEW.created_at FROM net_aspiration_workspaces w WHERE w.id=NEW.aspiration_id;
 END;
+
+-- Withdrawing an account removes its accepted contribution before identity FK cascades.
+CREATE TRIGGER net_aspiration_member_withdraw_on_delete BEFORE DELETE ON net_identity_profiles
+BEGIN
+ UPDATE net_aspiration_need_invitations SET status='removed',last_actor_id=OLD.id,updated_at=CURRENT_TIMESTAMP
+ WHERE member_id=OLD.id AND status IN ('pending','accepted');
+END;
