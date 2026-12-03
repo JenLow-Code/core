@@ -155,3 +155,41 @@ BEGIN
  UPDATE net_aspiration_need_invitations SET status='removed',last_actor_id=OLD.id,updated_at=CURRENT_TIMESTAMP
  WHERE member_id=OLD.id AND status IN ('pending','accepted');
 END;
+
+-- A recommendation names only a discoverable member already in the recommender's
+-- accepted Circle. It is not consent to participate and never grants membership.
+CREATE TABLE net_aspiration_need_recommendations (
+ id TEXT PRIMARY KEY NOT NULL,
+ aspiration_id TEXT NOT NULL REFERENCES net_aspiration_workspaces(id) ON DELETE CASCADE,
+ need_id TEXT NOT NULL CHECK(length(need_id) BETWEEN 1 AND 120),
+ owner_id TEXT NOT NULL REFERENCES net_identity_profiles(id) ON DELETE CASCADE,
+ recommender_id TEXT NOT NULL REFERENCES net_identity_profiles(id) ON DELETE CASCADE,
+ recommended_id TEXT NOT NULL REFERENCES net_identity_profiles(id) ON DELETE CASCADE,
+ need_title TEXT NOT NULL CHECK(length(need_title) BETWEEN 1 AND 200),
+ message TEXT NOT NULL DEFAULT '' CHECK(length(message)<=500),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(aspiration_id,need_id,recommender_id,recommended_id),
+ CHECK(owner_id<>recommender_id AND owner_id<>recommended_id AND recommender_id<>recommended_id)
+);
+CREATE INDEX net_aspiration_recommendation_actor ON net_aspiration_need_recommendations(recommender_id,created_at);
+CREATE TRIGGER net_aspiration_recommendation_guard BEFORE INSERT ON net_aspiration_need_recommendations
+WHEN NOT EXISTS (
+ SELECT 1 FROM net_aspiration_workspaces w, json_each(w.document,'$.resources') r
+ WHERE w.id=NEW.aspiration_id AND w.owner_profile_id=NEW.owner_id
+ AND w.public_visibility='public' AND json_extract(w.document,'$.phase') IN ('Initiation','Croissance')
+ AND NOT (COALESCE(json_extract(w.document,'$.paused'),0)=1 AND COALESCE(json_extract(w.document,'$.pauseUntil'),'')>=date('now'))
+ AND json_extract(r.value,'$.id')=NEW.need_id AND json_extract(r.value,'$.category')='person'
+ AND json_extract(r.value,'$.title')=NEW.need_title AND COALESCE(json_extract(r.value,'$.confirmed'),0)=0
+) OR NOT EXISTS (
+ SELECT 1 FROM net_contacts c JOIN net_identity_profiles n ON n.id=NEW.recommended_id
+ WHERE c.status='accepted' AND ((c.profile_a=NEW.recommender_id AND c.profile_b=NEW.recommended_id)
+ OR (c.profile_b=NEW.recommender_id AND c.profile_a=NEW.recommended_id))
+ AND n.discoverable=1 AND n.profile_visibility IN ('public','members')
+)
+BEGIN SELECT RAISE(ABORT,'invalid_aspiration_recommendation'); END;
+CREATE TRIGGER net_aspiration_recommendation_notification AFTER INSERT ON net_aspiration_need_recommendations
+BEGIN
+ INSERT INTO net_notifications(id,recipient_id,actor_id,category,event_type,source_id,created_at)
+ VALUES('aspiration-recommendation:'||NEW.id,NEW.owner_id,NEW.recommender_id,'aspirations',
+ 'aspiration_need_recommended',NEW.id,NEW.created_at);
+END;
