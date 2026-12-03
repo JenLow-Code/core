@@ -78,12 +78,14 @@ def preprocess(raw: bytes) -> bytes:
     return out.getvalue()
 
 
-def _run_audiveris(input_bytes: bytes) -> bytes:
+def _run_audiveris(input_bytes: bytes, source_name: str = "original.png") -> bytes:
+    if source_name not in {"original.png", "original.pdf"}:
+        raise ValueError("Unsupported OMR source")
     if not pathlib.Path(AUDIVERIS).is_file():
         raise HTTPException(503, "Le moteur OMR Audiveris n'est pas installé.")
     with tempfile.TemporaryDirectory(prefix="jenlow-omr-") as tmp:
         directory = pathlib.Path(tmp)
-        source = directory / "original.png"
+        source = directory / source_name
         dest = directory / "results"
         dest.mkdir()
         source.write_bytes(input_bytes)
@@ -104,6 +106,8 @@ def _run_audiveris(input_bytes: bytes) -> bytes:
         exported = list(dest.rglob("*.mxl")) + list(dest.rglob("*.musicxml"))
         if not exported:
             raise HTTPException(422, "Audiveris n'a pas produit de partition MusicXML.")
+        if source_name.endswith(".pdf") and len(exported) != 1:
+            raise HTTPException(422, "PDF : plusieurs partitions exportées, conversion à vérifier.")
         exported.sort(key=lambda p: p.stat().st_size, reverse=True)
         target = exported[0]
         if target.stat().st_size > 16_000_000:

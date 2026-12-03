@@ -1,0 +1,26 @@
+name: Standalone Music Engine
+on:
+  pull_request:
+    paths:
+      - 'services/music-engine/**'
+      - '.github/workflows/music-engine-render.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: services/music-engine/omr-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fluidsynth ffmpeg timgm6mb-soundfont
+      - run: python -m pip install -r requirements-dev.txt
+      - run: |
+          sf=$(find /usr/share/sounds/sf2 -iname '*.sf2' -print -quit)
+          test -n "$sf"
+          JENLOW_TEST_SOUNDFONT="$sf" python -m pytest -q tests
