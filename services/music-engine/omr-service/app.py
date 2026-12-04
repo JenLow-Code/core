@@ -9,6 +9,7 @@ import base64
 import binascii
 import hmac
 import io
+import logging
 import os
 import pathlib
 import subprocess
@@ -55,6 +56,32 @@ def decode_image(data_url: str) -> bytes:
     return decoded
 
 
+
+def deskew_staff_lines(grey):
+    """Estimate small rotation by horizontal staff projection, without thresholding output."""
+    import numpy as np
+    thumb=grey.copy()
+    thumb.thumbnail((1000,1000))
+    if min(thumb.size)<100: return grey
+    a=np.asarray(thumb,dtype=np.float32)
+    if float(np.percentile(a,95)-np.percentile(a,5))<12: return grey
+    # Compare identical-size center crops; exclude padding and outer margins.
+    w,h=thumb.size
+    crop=(int(w*.12),int(h*.12),int(w*.88),int(h*.88))
+    scores=[]
+    for angle in np.arange(-5.0,5.01,.5):
+        im=thumb.rotate(float(angle),resample=Image.Resampling.BILINEAR,expand=False,fillcolor=255).crop(crop)
+        x=np.asarray(im,dtype=np.float32)
+        ink=np.maximum(0,(np.percentile(x,90)-x)/255)
+        profile=ink.mean(axis=1)
+        # Horizontal lines create high-frequency concentration in row sums.
+        scores.append((float(np.mean(np.diff(profile)**2)),float(angle)))
+    base=next(s for s,a in scores if a==0)
+    best,angle=max(scores)
+    if abs(angle)<.5 or best<base*1.12 or best<1e-6 or abs(angle)>=5: return grey
+    return grey.rotate(angle,resample=Image.Resampling.BICUBIC,expand=True,fillcolor=255)
+
+
 def preprocess(raw: bytes) -> bytes:
     """Retain staff structure. Never use a hardcoded phone screenshot crop."""
     try:
@@ -68,6 +95,7 @@ def preprocess(raw: bytes) -> bytes:
     # Convert grey screenshots to a readable light page while preserving
     # black staff lines. Do not threshold away beams, accidentals or stems.
     grey = ImageOps.autocontrast(ImageOps.grayscale(rgb), cutoff=0.4)
+    grey = deskew_staff_lines(grey)
     # Increase low-resolution mobile screenshots to a usable staff line size.
     if grey.width < 1300:
         scale = min(2.4, 1300 / grey.width)
@@ -99,6 +127,9 @@ def _run_audiveris(input_bytes: bytes) -> bytes:
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(504, "Reconnaissance musicale trop longue.") from exc
         if run.returncode != 0:
+            # Diagnostic output is enabled only on trusted audit runners.
+            if os.environ.get("OMR_DEBUG_LOGS") == "1":
+                logging.getLogger(__name__).error("Audiveris exit %s: %s", run.returncode, run.stdout[-12000:].decode("utf-8", errors="replace"))
             # Do not expose internal paths or application logs to users.
             raise HTTPException(422, "Audiveris n'a pas pu transcrire cette partition.")
         exported = list(dest.rglob("*.mxl")) + list(dest.rglob("*.musicxml"))

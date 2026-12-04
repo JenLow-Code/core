@@ -33,3 +33,7 @@ Audiveris reconnaît les **partitions imprimées** de notation occidentale et ne
 Audiveris est sous licence **AGPL-3.0**. Une intégration dans un service réseau impose de vérifier les obligations de mise à disposition du code ; séparer les composants en deux processus ne supprime pas automatiquement ces obligations. Une revue juridique/licence est nécessaire avant une utilisation commerciale.
 
 Sources : https://audiveris.github.io/audiveris/_pages/guides/advanced/cli/ et https://github.com/Audiveris/audiveris/releases/tag/5.11.0.
+
+## Validation décembre 2026
+
+Le parseur accepte désormais le DTD MusicXML standard sans résoudre les entités ni les références externes; hauteur absolue et programme MIDI sont conservés, avec transposition de base. La correction d'orientation légère est utilisée avant Audiveris. Les tests de partition de référence comparent chaque note (hauteur, position, durée, portée) à des données indépendantes. La sortie MIDI autonome `python score_playback.py partition.musicxml output.mid` est disponible pour l'écoute/validation locale; tempo absent = 100 BPM provisoire, instrument inconnu nécessite une décision explicite. Le fichier WAV est testé avec FluidSynth et une banque GM sur le runner, sans intégration applicative. La reconnaissance reste `needs_review` et ne garantit pas les changements de tempo, métrique, reprises ou nuances.

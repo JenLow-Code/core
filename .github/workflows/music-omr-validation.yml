@@ -40,24 +40,31 @@ jobs:
       - name: Build pinned Python and Audiveris 5.11.0 image
         id: image
         run: docker build --pull --file services/music-engine/omr-service/Dockerfile --tag jenlow-omr:ci services/music-engine/omr-service
-      - name: Verify real Audiveris CLI can start headlessly
-        timeout-minutes: 2
+      - name: Verify authenticated HTTP recognition of a real published score
+        timeout-minutes: 5
         run: |
-          trap 'docker rm -f jenlow-omr-cli >/dev/null 2>&1 || true' EXIT
-          timeout -k 10s 75s docker run --name jenlow-omr-cli --rm jenlow-omr:ci xvfb-run -a /opt/audiveris/bin/Audiveris -batch -help
-      - name: Verify HTTP backend health
-        if: always() && steps.image.outcome == 'success'
-        timeout-minutes: 3
-        run: |
-          trap 'docker rm -f omr-service-test >/dev/null 2>&1 || true' EXIT
-          docker run -d --rm --name omr-service-test -e OMR_API_SECRET=unit-test-secret-must-be-at-least-32-chars -p 127.0.0.1:8000:8000 jenlow-omr:ci
-          for attempt in $(seq 1 18); do
-            if curl -fsS http://127.0.0.1:8000/health | grep -q '"available":true'; then
-              docker stop omr-service-test
-              exit 0
-            fi
+          trap 'docker logs jenlow-omr-service || true; docker rm -f jenlow-omr-service >/dev/null 2>&1 || true' EXIT
+          curl -fsSL --retry 2 -o /tmp/chula.png https://raw.githubusercontent.com/Audiveris/audiveris-eg/9ddaeb8948ed3fd55268ab0f63dd4b7e2fc14623/data/examples/chula.png
+          docker run -d --name jenlow-omr-service -e OMR_API_SECRET=unit-test-secret-must-be-at-least-32-chars -e OMR_DEBUG_LOGS=1 -p 127.0.0.1:8000:8000 jenlow-omr:ci
+          ready=0
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/health | grep -q '"available":true'; then ready=1; break; fi
             sleep 2
           done
-          docker logs omr-service-test
-          docker stop omr-service-test
-          exit 1
+          test "$ready" = 1
+          python - <<'PY'
+          import base64,json,urllib.request
+          from pathlib import Path
+          image="data:image/png;base64,"+base64.b64encode(Path("/tmp/chula.png").read_bytes()).decode()
+          data=json.dumps({"image":image}).encode()
+          request=urllib.request.Request("http://127.0.0.1:8000/v1/score",data=data,headers={"Content-Type":"application/json","Authorization":"Bearer unit-test-secret-must-be-at-least-32-chars"})
+          try:
+              with urllib.request.urlopen(request,timeout=140) as response:
+                  result=json.load(response)
+          except urllib.error.HTTPError as error:
+              print("DOCKER_OMR_HTTP_FAILURE",error.code,error.read().decode(),flush=True)
+              raise
+          print("DOCKER_OMR_HTTP_RESULT",json.dumps({"notes":len(result["notes"]),"measures":result["measureCount"],"status":result["status"]}),flush=True)
+          assert len(result["notes"])>=100 and result["measureCount"]>=10
+          assert "<!DOCTYPE" not in result["musicXml"]
+          PY

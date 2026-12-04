@@ -1,0 +1,34 @@
+name: Music Engine final score retry
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['.github/workflows/music-engine-final-score-retry.yml']
+  workflow_dispatch:
+jobs:
+  scores:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Native recognition runtime
+        run: |
+          command -v xvfb-run || { sudo apt-get -o Acquire::Retries=2 update && sudo apt-get -o Acquire::Retries=2 install -y xvfb xauth; }
+          command -v tesseract || { sudo apt-get -o Acquire::Retries=2 update && sudo apt-get -o Acquire::Retries=2 install -y tesseract-ocr tesseract-ocr-eng; }
+          curl -fsSL --retry 2 -o /tmp/audiveris.deb https://github.com/Audiveris/audiveris/releases/download/5.11.0/Audiveris-5.11.0-ubuntu24.04-x86_64.deb
+          echo 'f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3  /tmp/audiveris.deb' | sha256sum -c -
+          dpkg-deb -x /tmp/audiveris.deb /tmp/audiveris
+          python -m pip install -r services/music-engine/omr-service/requirements.txt verovio cairosvg soundfile
+      - name: Three score recognition and MIDI playback checks
+        working-directory: services/music-engine/omr-service
+        env:
+          AUDIVERIS_BIN: /tmp/audiveris/opt/audiveris/bin/Audiveris
+          OMR_TIMEOUT_SECONDS: '150'
+        run: |
+          for score in piano violin bass; do PYTHONPATH=. python -u ../audit/final_scores.py "$score"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: three-original-scores-and-playback
+          path: /tmp/final-score/

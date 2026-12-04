@@ -139,3 +139,44 @@ def test_no_binary_prevents_fake_recognition(monkeypatch):
     with pytest.raises(HTTPException) as err:
         omr_app._run_audiveris(b"png")
     assert err.value.status_code == 503
+
+
+def test_standard_musicxml_dtd_accepted_but_stripped():
+    dtd = b'<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0.3 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">'
+    data = parse_score(XML.replace(b'<score-partwise version="4.0">', dtd+b'\n<score-partwise version="4.0">'))
+    assert len(data["notes"]) == 14
+    assert "<!DOCTYPE" not in data["musicXml"]
+
+
+def test_entity_declaration_rejected_even_with_valid_document():
+    dtd = b'<!DOCTYPE score-partwise [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+    with pytest.raises(OMRInvalid):
+        parse_score(XML.replace(b'<score-partwise version="4.0">', dtd+b'\n<score-partwise version="4.0">'))
+
+
+def test_natural_pitch_in_sharp_key_is_not_inferred():
+    data = parse_score(XML.replace(b"<step>F</step><alter>1</alter>", b"<step>F</step>"))
+    assert any(n["midi"] == 77 for n in data["notes"])
+    assert not any(n["midi"] == 78 for n in data["notes"])
+
+
+def test_violin_and_transposing_saxophone():
+    data = parse_score(XML.replace(b"Piano / chant", b"Violin"))
+    assert {n["instrument"] for n in data["notes"]} == {"violin"}
+    sax = XML.replace(b"Piano / chant", b"Alto Saxophone").replace(b"</attributes>", b"<transpose><chromatic>-9</chromatic></transpose></attributes>",1)
+    data = parse_score(sax)
+    assert {n["instrument"] for n in data["notes"]} == {"saxophone"}
+    assert all(n["writtenMidi"] - n["midi"] == 9 for n in data["notes"])
+
+
+def test_recognized_score_playback_preserves_note_count_and_timing(tmp_path):
+    import mido
+    from score_playback import write_midi
+    path=tmp_path/"score.mid"
+    data=parse_score(XML)
+    result=write_midi(data,path)
+    assert result["note_count"]==14 and result["tempo_assumed"]
+    midi=mido.MidiFile(path)
+    assert len(midi.tracks)==3
+    assert sum(m.type=="note_on" and m.velocity>0 for t in midi.tracks for m in t)==14
+    assert all(t[1].type=="program_change" for t in midi.tracks[1:])
