@@ -12,8 +12,10 @@ RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && apt-g
     python3 python3-venv ca-certificates curl ghostscript xvfb xauth \
     tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
     tesseract-ocr-deu tesseract-ocr-por fonts-dejavu-core \
-    libasound2t64 libfreetype6 libfontconfig1 libxi6 libxtst6 libxrender1 libxext6 && \
+    libasound2t64 libfreetype6 libfontconfig1 libxi6 libxtst6 libxrender1 libxext6 libgtk-3-0t64 && \
     rm -rf /var/lib/apt/lists/*
+# Audiveris JNA requests the unversioned GTK name; keep only runtime GTK.
+RUN ln -sf /usr/lib/x86_64-linux-gnu/libgtk-3.so.0 /usr/lib/x86_64-linux-gnu/libgtk-3.so
 ARG AUDIVERIS_VERSION=5.11.0
 ARG AUDIVERIS_SHA256=f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3
 RUN curl -fsSL --retry 3 -o /tmp/audiveris.deb \
