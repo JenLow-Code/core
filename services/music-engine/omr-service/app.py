@@ -14,6 +14,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+from threading import BoundedSemaphore
 from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException
@@ -27,6 +28,9 @@ MAX_PIXELS = 19_000_000
 AUDIVERIS = os.environ.get("AUDIVERIS_BIN", "/opt/audiveris/bin/Audiveris")
 AUDIVERIS_TIMEOUT = min(180, max(25, int(os.environ.get("OMR_TIMEOUT_SECONDS", "110"))))
 API_SECRET = os.environ.get("OMR_API_SECRET", "")
+# A native Java recognizer is CPU/memory intensive. Bound concurrent work per
+# process rather than queuing unlimited user uploads in a small container.
+RECOGNITION_SLOT = BoundedSemaphore(1)
 app = FastAPI(title="JenLow Music OMR", version="0.1.0", docs_url=None, redoc_url=None)
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
@@ -40,8 +44,10 @@ class ScanInput(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ready" if API_SECRET and pathlib.Path(AUDIVERIS).exists() else "unconfigured",
-            "engine": "audiveris", "available": bool(len(API_SECRET) >= 32 and pathlib.Path(AUDIVERIS).is_file() and os.access(AUDIVERIS, os.X_OK))}
+    available = bool(len(API_SECRET) >= 32 and pathlib.Path(AUDIVERIS).is_file()
+                     and os.access(AUDIVERIS, os.X_OK))
+    return {"status": "ready" if available else "unconfigured",
+            "engine": "audiveris", "available": available}
 
 
 def decode_image(data_url: str) -> bytes:
@@ -193,5 +199,10 @@ def score(request: ScanInput, authorization: str | None = Header(default=None)):
     supplied = (authorization or "").removeprefix("Bearer ")
     if not hmac.compare_digest(API_SECRET, supplied):
         raise HTTPException(401, "Non autorisé.")
-    return analyze_document(request.image, request.expectedStaves,
-                            request.expectedSystems, request.rotation)
+    if not RECOGNITION_SLOT.acquire(blocking=False):
+        raise HTTPException(429, "Une reconnaissance est déjà en cours.")
+    try:
+        return analyze_document(request.image, request.expectedStaves,
+                                request.expectedSystems, request.rotation)
+    finally:
+        RECOGNITION_SLOT.release()
