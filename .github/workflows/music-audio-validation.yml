@@ -1,0 +1,27 @@
+name: Music audio engine validation
+on:
+  push:
+    paths:
+      - 'services/music-engine/audio-service/**'
+      - '.github/workflows/music-audio-validation.yml'
+  pull_request:
+    paths:
+      - 'services/music-engine/audio-service/**'
+      - '.github/workflows/music-audio-validation.yml'
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/music-engine/audio-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install pretty_midi==0.2.10 music21==9.7.1
+      - run: python -m compileall -q .
+      - run: python -m unittest -v

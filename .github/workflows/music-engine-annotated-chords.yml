@@ -1,0 +1,30 @@
+name: Music Engine annotated chord evaluation
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['services/music-engine/audit/annotated_chords.py', '.github/workflows/music-engine-annotated-chords.yml']
+  workflow_dispatch:
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: services/music-engine/audio-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Fetch research preview, full mix, accompaniment and annotations
+        run: |
+          mkdir -p /tmp/jenlow-chords
+          root=https://raw.githubusercontent.com/pnlong/jazzsamba-demo/62d2bab9c6bc66fd413e693cb986d87ee9ee455c
+          base=$root/audio/async/07-blue_bossa/better
+          curl -fsSL --retry 2 -o /tmp/jenlow-chords/preview.mp3 "$base/preview/mixture.mp3"
+          curl -fsSL --retry 2 -o /tmp/jenlow-chords/full.mp3 "$base/mixture.mp3"
+          for name in piano bass; do curl -fsSL --retry 2 -o "/tmp/jenlow-chords/$name.mp3" "$base/preview/stems/$name.mp3"; done
+          curl -fsSL --retry 2 -o /tmp/jenlow-chords/annotations.json "$root/data/annotations/async/07-blue_bossa.json"
+      - name: Check top-one and candidate recall against musical annotation
+        run: OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONPATH=. python -u ../audit/annotated_chords.py

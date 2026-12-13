@@ -1,0 +1,35 @@
+name: Music Engine ground truth score round trip
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['services/music-engine/audit/score_roundtrip.py', '.github/workflows/music-engine-score-roundtrip.yml']
+  workflow_dispatch:
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          command -v xvfb-run || { sudo apt-get update && sudo apt-get install -y xvfb xauth; }
+          command -v tesseract || { sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng; }
+          curl -fsSL --retry 2 -o /tmp/audiveris.deb https://github.com/Audiveris/audiveris/releases/download/5.11.0/Audiveris-5.11.0-ubuntu24.04-x86_64.deb
+          echo 'f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3  /tmp/audiveris.deb' | sha256sum -c -
+          dpkg-deb -x /tmp/audiveris.deb /tmp/audiveris
+          python -m pip install -r services/music-engine/omr-service/requirements.txt verovio cairosvg
+      - name: Install local score renderer
+        run: sudo apt-get update && sudo apt-get install -y fluidsynth fluid-soundfont-gm
+      - name: Known sheet to image to note events
+        working-directory: services/music-engine/omr-service
+        env:
+          AUDIVERIS_BIN: /tmp/audiveris/opt/audiveris/bin/Audiveris
+          OMR_TIMEOUT_SECONDS: '150'
+        run: PYTHONPATH=. python -u ../audit/score_roundtrip.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: original-calibration-score-and-playback
+          path: /tmp/jenlow-roundtrip/
+          if-no-files-found: error

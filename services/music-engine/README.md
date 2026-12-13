@@ -1,3 +1,7 @@
 # Music Engine
 
-Sources existantes de reconnaissance musicale : OMR Python/Audiveris dans omr-service, bridge OCR/OMR historique dans scan-worker. Le Worker autonome a été retiré de Cloudflare ; ne pas le redéployer. L'intégration future passe par une interface privée authentifiée du Music Engine. Les tests existants restent exécutables. Aucun moteur audio complet ni reconnaissance réelle de partition n'est déclaré opérationnel.
+Existing recognition services: Python/Audiveris OMR in omr-service and historical OCR/OMR bridge in scan-worker. The standalone Worker was removed from Cloudflare; do not redeploy it. Future integration uses a private authenticated interface. Existing tests remain executable. Real score recognition is not yet confirmed operational.
+
+## Standalone audio processing
+
+See [audio-service](audio-service/README.md) for local conversion, three-instrument separation, tempo/key analysis and audio-to-MIDI/MusicXML export. This component is independent of the frontend, gateway, database and OMR. Model/runtime provisioning and real inference verification remain release gates; no production deployment is claimed.

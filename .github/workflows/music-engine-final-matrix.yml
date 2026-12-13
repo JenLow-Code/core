@@ -1,0 +1,88 @@
+name: Music Engine final six-feature matrix
+on:
+  push:
+    branches: ['feature/standalone-audio-engine']
+    paths: ['services/music-engine/audit/final_*.py', '.github/workflows/music-engine-final-matrix.yml']
+  workflow_dispatch:
+jobs:
+  recordings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        song: [bach, blue, lullaby]
+        direction: [normal, reverse]
+    defaults:
+      run:
+        working-directory: services/music-engine/audio-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fluidsynth fluid-soundfont-gm
+      - run: |
+          python -m pip install -r requirements-transcription.txt
+          python -m pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install tqdm ml_collections loralib wandb omegaconf==2.2.3 matplotlib beartype==0.14.1 rotary_embedding_torch==0.3.5 einops==0.8.1 hyper_connections==0.1.11
+      - name: Fetch pinned model and independent sources
+        env:
+          SONG: ${{ matrix.song }}
+        run: |
+          git clone --depth 1 --branch v1.0.21 https://github.com/ZFTurbo/Music-Source-Separation-Training.git /tmp/MSST
+          mkdir -p /tmp/mega-models /tmp/music-fixture
+          for file in mvsep_mega_model_bs_roformer_53_stems.yaml mvsep_mega_model_bs_roformer_53_stems_v1.ckpt; do
+            curl -fsSL --retry 2 -o "/tmp/mega-models/$file" "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/$file"
+          done
+          if [ "$SONG" = bach ]; then
+            b=https://raw.githubusercontent.com/flippy-fyp/Bach10_v1.1/2a53cdc6495bb82f03f943b77ca3b11ddf7f5a31/01-AchGottundHerr/01-AchGottundHerr
+            curl -fsSL --retry 2 -o /tmp/music-fixture/mixture.wav "$b.wav"
+            for name in violin clarinet bassoon; do curl -fsSL --retry 2 -o "/tmp/music-fixture/$name.wav" "$b-$name.wav"; done
+            curl -fsSL --retry 2 -o /tmp/music-fixture/saxophone.wav "$b-saxphone.wav"
+          else
+            song=07-blue_bossa; if [ "$SONG" = lullaby ]; then song=25-lullaby_of_birdland; fi
+            base=https://raw.githubusercontent.com/pnlong/jazzsamba-demo/62d2bab9c6bc66fd413e693cb986d87ee9ee455c
+            b=$base/audio/async/$song/better
+            curl -fsSL --retry 2 -o /tmp/music-fixture/mixture.mp3 "$b/preview/mixture.mp3"
+            curl -fsSL --retry 2 -o /tmp/music-fixture/full.mp3 "$b/mixture.mp3"
+            curl -fsSL --retry 2 -o /tmp/music-fixture/annotations.json "$base/data/annotations/async/$song.json"
+            for name in bass piano drums trumpet; do curl -fsSL --retry 2 -o "/tmp/music-fixture/$name.mp3" "$b/preview/stems/$name.mp3"; done
+            curl -fsSL --retry 2 -o /tmp/music-fixture/saxophone.mp3 "$b/preview/stems/saxophone_alto.mp3"
+          fi
+      - name: Real audio pipeline and reciprocal playback
+        env:
+          SONG: ${{ matrix.song }}
+          DIRECTION: ${{ matrix.direction }}
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+        run: PYTHONPATH=. python -u ../audit/final_audio.py "$SONG" "$DIRECTION"
+  scores:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        score: [piano, violin, bass]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xauth tesseract-ocr tesseract-ocr-eng fluidsynth fluid-soundfont-gm
+          curl -fsSL --retry 2 -o /tmp/audiveris.deb https://github.com/Audiveris/audiveris/releases/download/5.11.0/Audiveris-5.11.0-ubuntu24.04-x86_64.deb
+          echo 'f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3  /tmp/audiveris.deb' | sha256sum -c -
+          dpkg-deb -x /tmp/audiveris.deb /tmp/audiveris
+          python -m pip install -r services/music-engine/omr-service/requirements.txt verovio cairosvg soundfile
+      - name: Score image to exact notes and rendered audio
+        working-directory: services/music-engine/omr-service
+        env:
+          AUDIVERIS_BIN: /tmp/audiveris/opt/audiveris/bin/Audiveris
+          OMR_TIMEOUT_SECONDS: '150'
+          SCORE: ${{ matrix.score }}
+        run: PYTHONPATH=. python -u ../audit/final_scores.py "$SCORE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: original-calibration-${{ matrix.score }}
+          path: /tmp/final-score/

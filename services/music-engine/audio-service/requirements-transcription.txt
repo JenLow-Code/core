@@ -1,0 +1,5 @@
+-r requirements.txt
+basic-pitch==0.4.0
+music21==9.7.1
+
+pretty_midi==0.2.10
