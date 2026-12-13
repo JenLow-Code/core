@@ -180,3 +180,44 @@ def test_recognized_score_playback_preserves_note_count_and_timing(tmp_path):
     assert len(midi.tracks)==3
     assert sum(m.type=="note_on" and m.velocity>0 for t in midi.tracks for m in t)==14
     assert all(t[1].type=="program_change" for t in midi.tracks[1:])
+
+
+def test_pdf_is_sent_as_a_pdf_to_the_real_engine_adapter(monkeypatch):
+    import base64
+    calls=[]
+    def engine(raw, suffix=".png"):
+        calls.append((raw,suffix))
+        return XML
+    monkeypatch.setattr(omr_app, "_run_audiveris", engine)
+    monkeypatch.setattr(omr_app, "API_SECRET", "s"*40)
+    raw=b"%PDF-1.7\n"+b"test contract only\n"*8
+    client=TestClient(omr_app.app)
+    encoded="data:application/pdf;base64,"+base64.b64encode(raw).decode()
+    response=client.post("/v1/score",json={"image":encoded},headers={"Authorization":"Bearer "+"s"*40})
+    assert response.status_code==200
+    assert calls==[(raw,".pdf")]
+    assert len(response.json()["notes"])==14
+    bad=client.post("/v1/score",json={"image":encoded,"rotation":180},headers={"Authorization":"Bearer "+"s"*40})
+    assert bad.status_code==400
+
+
+def test_explicit_rotation_restores_upright_image():
+    from PIL import Image,ImageDraw
+    reference=Image.new("RGB",(1400,800),"white")
+    ImageDraw.Draw(reference).rectangle((100,100,300,200),fill="black")
+    upright=io.BytesIO()
+    reference.save(upright,format="PNG")
+    upside=io.BytesIO()
+    reference.rotate(180).save(upside,format="PNG")
+    assert omr_app.preprocess(upside.getvalue(),180)==omr_app.preprocess(upright.getvalue())
+
+
+def test_unreadable_pdf_never_reaches_engine(monkeypatch):
+    import base64
+    from fastapi import HTTPException
+    def forbidden(*args):
+        pytest.fail("Invalid document reached Audiveris")
+    monkeypatch.setattr(omr_app,"_run_audiveris",forbidden)
+    with pytest.raises(HTTPException) as err:
+        omr_app.analyze_document("data:application/pdf;base64,"+base64.b64encode(b"not a pdf").decode())
+    assert err.value.status_code==422
