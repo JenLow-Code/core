@@ -1,9 +1,9 @@
 """Three original calibration scores with independently specified events."""
-import io,json,sys,collections,subprocess,shutil
+import io,json,sys,collections,subprocess,shutil,base64
 from pathlib import Path
 from PIL import Image,ImageOps,ImageFilter
 import verovio,cairosvg,mido,soundfile as sf
-from app import analyze_score
+from app import analyze_score, analyze_document
 from musicxml import parse_score
 from score_playback import write_midi
 kind=sys.argv[1]
@@ -42,12 +42,17 @@ assert tk.loadData(xml)
 image=Image.open(io.BytesIO(cairosvg.svg2png(bytestring=tk.renderToSVG(1).encode(),output_width=2400,background_color="white"))).convert("RGB")
 image.save(root/"reference.png")
 # normal and upside down are distinct from time-reversal of music.
-for variant in ["normal","upside_down"]:
-    buf=io.BytesIO();im=image if variant=="normal" else image.rotate(180)
-    im.save(buf,format="PNG")
+failures=[]
+for variant in ["normal","upside_down","upside_down_corrected","pdf"]:
+    buf=io.BytesIO()
+    im=image.rotate(180) if variant.startswith("upside_down") else image
+    if variant=="pdf":im.save(buf,format="PDF",resolution=300)
+    else:im.save(buf,format="PNG")
     try:
-        found=analyze_score(buf.getvalue());actual=keys(found);matched=sum((actual&wanted).values())
+        found=analyze_document("data:application/pdf;base64,"+base64.b64encode(buf.getvalue()).decode()) if variant=="pdf" else analyze_score(buf.getvalue(),rotation=180 if variant=="upside_down_corrected" else 0)
+        actual=keys(found);matched=sum((actual&wanted).values())
         log(stage="omr",variant=variant,status="executed",reference=sum(wanted.values()),predicted=sum(actual.values()),exact=matched,measures=found["measureCount"])
+        if variant!="upside_down" and actual!=wanted:failures.append(variant+" exact note mismatch")
         (root/(variant+".musicxml")).write_text(found["musicXml"])
         mid=root/(variant+".mid");info=write_midi(found,mid,allow_unknown=True)
         ons=sum(m.type=="note_on" and m.velocity>0 for t in mido.MidiFile(mid).tracks for m in t)
@@ -72,4 +77,8 @@ for variant in ["normal","upside_down"]:
                 data[lo:hi]+=.08*(v/127)*np.sin(2*np.pi*440*2**((n-69)/12)*tt)*env
             sf.write(wav,data,rate,subtype="FLOAT");renderer="test_only_midi_oscillator"
         log(stage="playback",variant=variant,status="executed",note_ons=ons,frames=sf.info(wav).frames,renderer=renderer)
-    except Exception as e:log(stage="omr_or_playback",variant=variant,status="failed",error=str(getattr(e,"detail",repr(e))))
+        if variant!="upside_down" and (ons!=sum(wanted.values()) or sf.info(wav).frames<=0):failures.append(variant+" playback mismatch")
+    except Exception as e:
+        log(stage="omr_or_playback",variant=variant,status="failed",error=str(getattr(e,"detail",repr(e))))
+        if variant!="upside_down":failures.append(variant+" "+str(getattr(e,"detail",repr(e))))
+if failures:raise AssertionError("; ".join(failures))
